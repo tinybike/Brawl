@@ -96,6 +96,8 @@ local function cacheNaturalInitiativeIfMissing(uuid)
     local roll = getInitiativeRoll(uuid)
     if isValidInitRoll(roll) then
         cache[uuid] = roll
+        -- GetModVariables hands back a copy, so it has to be put back to stick
+        Ext.Vars.GetModVariables(ModuleUUID).NaturalInitiative = cache
     end
 end
 
