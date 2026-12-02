@@ -491,7 +491,7 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
                 debugPrint(M.Utils.getDisplayName(uuid), "dash ok", spellName)
                 Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
                     -- if this is an NPC acting during Swarm Turn, make sure the swarm turn is still active now
-                    if State.Session.TurnBasedSwarmMode and swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
+                    if State.Settings.TurnBasedSwarmMode and swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
                         return onFailed("swarm turn expired (dash)")
                     end
                     tryMove(getRemainingMovementByUuid(uuid), Resources.getBonusActionPointsRemaining(uuid) > 0, true)
@@ -524,7 +524,7 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
                 return Actions.useSpellOnTarget(uuid, targetUuid, teleportSpellName, false, function (request)
                     debugPrint(M.Utils.getDisplayName(uuid), "teleport request submitted", teleportSpellName)
                     -- NB: need to do this for RT also for RIC?
-                    if State.Session.TurnBasedSwarmMode then
+                    if State.Settings.TurnBasedSwarmMode then
                         local swarmActors
                         if swarmTurnActiveInitial then
                             swarmActors = State.Session.SwarmActors
@@ -534,7 +534,7 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
                 end, function (spellName)
                     debugPrint(M.Utils.getDisplayName(uuid), "teleport ok", spellName)
                     Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-                        if State.Session.TurnBasedSwarmMode and swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
+                        if State.Settings.TurnBasedSwarmMode and swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
                             return onFailed("swarm turn expired (teleport)")
                         end
                         tryMove(getRemainingMovementByUuid(uuid), isDashAvailable, isBonusDashOnly)
