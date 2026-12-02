@@ -174,6 +174,7 @@ local function pauseTimers()
         for _, activeMovement in pairs(State.Session.ActiveMovements) do
             if activeMovement and activeMovement.timer and activeMovement.timer.handle and not activeMovement.timer.paused then
                 Ext.Timer.Pause(activeMovement.timer.handle)
+                activeMovement.timer.paused = true
             end
         end
     end
@@ -184,6 +185,7 @@ local function resumeTimers()
         for _, activeMovement in pairs(State.Session.ActiveMovements) do
             if activeMovement and activeMovement.timer and activeMovement.timer.handle and activeMovement.timer.paused then
                 Ext.Timer.Resume(activeMovement.timer.handle)
+                activeMovement.timer.paused = false
             end
         end
     end

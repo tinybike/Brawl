@@ -448,8 +448,8 @@ end
 
 local function requestedEndTurn(uuid)
     local entity = Ext.Entity.Get(uuid)
-    debugPrint("Requested end turn?", M.Utils.getDisplayName(uuid), entity.TurnBased.RequestedEndTurn)
     if entity and entity.TurnBased then
+        debugPrint("Requested end turn?", M.Utils.getDisplayName(uuid), entity.TurnBased.RequestedEndTurn)
         return entity.TurnBased.RequestedEndTurn
     end
     return false
@@ -638,7 +638,7 @@ singleCharacterTurn = function (brawler, brawlerIndex, swarmActors)
     State.Session.SwarmBrawlerIndexDelay[brawler.uuid] = Ext.Timer.WaitFor(brawlerIndex*200, function ()
         State.Session.SwarmBrawlerIndexDelay[brawler.uuid] = nil
         if not State.Session.SwarmTurnActive then
-            return Swarm.onTurnEnded(brawler.uuid)
+            return Swarm.Listeners.onTurnEnded(brawler.uuid)
         end
         debugPrint("initiating swarm action for brawler", brawler.displayName, brawler.uuid, brawlerIndex*200)
         -- per-enemy failsafe: if this enemy's turn hasn't completed in time, force-complete them
@@ -1150,9 +1150,9 @@ end
 
 -- thank u focus
 local function onServerInterruptDecision()
-    Movement.resumeTimers()
     if Ext.System.ServerInterruptDecision and Ext.System.ServerInterruptDecision.Decisions then
         for _, _ in pairs(Ext.System.ServerInterruptDecision.Decisions) do
+            Movement.resumeTimers()
             return resumeTimers()
         end
     end
