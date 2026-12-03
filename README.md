@@ -1,5 +1,7 @@
 # Brawl
 
+This is the actively maintained version of tinybike's Brawl. tinybike isn't working on it anymore, so I'm keeping it running on current Script Extender and fixing bugs. All the actual mod is tinybike's work, original repo is [tinybike/Brawl](https://github.com/tinybike/Brawl). Still GPL-3.0.
+
 Brawl is a combat mod for Baldur's Gate 3. It includes a Real-Time with Pause combat system and a Swarm Mode combat system. [Download from Nexus.](https://www.nexusmods.com/baldursgate3/mods/12614/)
 
 Thanks to [Focus](https://next.nexusmods.com/profile/FocusBG3) for the idea and advice.
