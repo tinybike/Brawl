@@ -493,6 +493,7 @@ local function setPlayerTurnsActive()
     State.Session.TurnOrderListener[uuid] = Ext.Entity.Subscribe("TurnOrder", function (entity, _, _)
         if entity and entity.CombatState and entity.CombatState.MyGuid then
             Ext.Entity.Unsubscribe(State.Session.TurnOrderListener[uuid])
+            State.Session.TurnOrderListener[uuid] = nil
             local refresher = spawnCombatHelper(uuid, true)
             if refresher then
                 if not State.Session.RefresherCombatHelper[uuid] then
