@@ -140,25 +140,18 @@ local function handleExtraAttacks(attackerUuid, defenderUuid, storyActionID, dam
         return
     end
     if attackerUuid ~= nil and defenderUuid ~= nil and storyActionID ~= nil and damageAmount ~= nil and damageAmount > 0 then
-        if not State.Settings.TurnBasedSwarmMode or M.Utils.isPugnacious(attackerUuid) then
-            if State.Session.StoryActionIDs[storyActionID] and State.Session.StoryActionIDs[storyActionID].spellName then
-                local spellName = State.Session.StoryActionIDs[storyActionID].spellName
-                debugPrint("Handle extra attacks", spellName, attackerUuid, defenderUuid, storyActionID, damageType, damageAmount)
-                State.Session.StoryActionIDs[storyActionID] = nil
-                local spell = Spells.getSpellByName(spellName)
-                if spell ~= nil and spell.triggersExtraAttack == true then
-                    if State.Settings.TurnBasedSwarmMode and M.Utils.isPugnacious(attackerUuid) and spell.isBonusAction then
-                        return nil
-                    end
-                    if State.Session.ExtraAttacksRemaining[attackerUuid] == nil then
-                        local brawler = M.Roster.getBrawlerByUuid(attackerUuid)
-                        if brawler and M.Utils.isAliveAndCanFight(attackerUuid) and M.Utils.isAliveAndCanFight(defenderUuid) then
-                            local numBonusAttacks = useBonusAttacks(attackerUuid)
-                            debugPrint("Initiating extra attacks", attackerUuid, spellName, storyActionID, brawler.numExtraAttacks, numBonusAttacks)
-                            State.Session.ExtraAttacksRemaining[attackerUuid] = brawler.numExtraAttacks + numBonusAttacks
-                            reapplyAttackDamage(attackerUuid, defenderUuid, damageAmount, damageType)
-                        end
-                    end
+        if State.Session.StoryActionIDs[storyActionID] and State.Session.StoryActionIDs[storyActionID].spellName then
+            local spellName = State.Session.StoryActionIDs[storyActionID].spellName
+            debugPrint("Handle extra attacks", spellName, attackerUuid, defenderUuid, storyActionID, damageType, damageAmount)
+            State.Session.StoryActionIDs[storyActionID] = nil
+            local spell = Spells.getSpellByName(spellName)
+            if spell ~= nil and spell.triggersExtraAttack == true and State.Session.ExtraAttacksRemaining[attackerUuid] == nil then
+                local brawler = M.Roster.getBrawlerByUuid(attackerUuid)
+                if brawler and M.Utils.isAliveAndCanFight(attackerUuid) and M.Utils.isAliveAndCanFight(defenderUuid) then
+                    local numBonusAttacks = useBonusAttacks(attackerUuid)
+                    debugPrint("Initiating extra attacks", attackerUuid, spellName, storyActionID, brawler.numExtraAttacks, numBonusAttacks)
+                    State.Session.ExtraAttacksRemaining[attackerUuid] = brawler.numExtraAttacks + numBonusAttacks
+                    reapplyAttackDamage(attackerUuid, defenderUuid, damageAmount, damageType)
                 end
             end
         end
@@ -184,30 +177,18 @@ local function buildTarget(uuid, targetingType)
 end
 
 local function buildTargets(casterUuid, spellName, targetUuid, targetingType, isFriendlyTarget)
-    local targets = {}
-    table.insert(targets, buildTarget(targetUuid, targetingType))
-    if isFriendlyTarget then
-        local spell = M.Spells.getSpellByName(spellName)
+    local targets = {buildTarget(targetUuid, targetingType)}
+    local spell = isFriendlyTarget and M.Spells.getSpellByName(spellName)
+    if spell and spell.amountOfTargets and spell.amountOfTargets > 1 then
         local spellRange = M.Utils.convertSpellRangeToNumber(M.Utils.getSpellRange(spellName), casterUuid)
-        local level = M.Osi.GetRegion(casterUuid)
-        local brawlersInLevel = State.Session.Brawlers[level]
-        if brawlersInLevel and spell.amountOfTargets and spell.amountOfTargets > 1 then
-            local singleSelect = M.Spells.isSingleSelect(spellName)
-            local counter = 0
-            while #targets < spell.amountOfTargets and counter < 25 do
-                counter = counter + 1
-                for extraTargetUuid, _ in pairs(brawlersInLevel) do
-                    if not singleSelect or extraTargetUuid ~= targetUuid then
-                        if M.Osi.IsAlly(casterUuid, extraTargetUuid) == 1 and M.Osi.GetDistanceTo(casterUuid, extraTargetUuid) <= spellRange then
-                            table.insert(targets, buildTarget(extraTargetUuid, targetingType))
-                            if #targets >= spell.amountOfTargets then
-                                break
-                            end
-                        end
-                    end
-                end
-                if singleSelect then
+        local brawlersInLevel = State.Session.Brawlers[M.Osi.GetRegion(casterUuid)]
+        if brawlersInLevel and spellRange then
+            for extraTargetUuid, _ in pairs(brawlersInLevel) do
+                if #targets >= spell.amountOfTargets then
                     break
+                end
+                if extraTargetUuid ~= targetUuid and M.Osi.IsDead(extraTargetUuid) == 0 and M.Osi.IsAlly(casterUuid, extraTargetUuid) == 1 and M.Osi.GetDistanceTo(casterUuid, extraTargetUuid) <= spellRange then
+                    table.insert(targets, buildTarget(extraTargetUuid, targetingType))
                 end
             end
         end
@@ -279,19 +260,14 @@ local function getCastOptions(casterUuid)
 end
 
 -- thank u focus and mazzle
-local function queueSpellRequest(casterUuid, spellName, targetUuid, requestUuid, isFriendlyTarget, castOptions, insertAtFront)
+local function buildSpellRequest(casterUuid, spellName, targetUuid, requestUuid, isFriendlyTarget, castOptions)
     local stats = Ext.Stats.Get(spellName)
-    if not castOptions then
-        castOptions = getCastOptions(casterUuid)
+    if not stats then
+        return nil
     end
-    local targets = buildTargets(casterUuid, spellName, targetUuid, stats.SpellType, isFriendlyTarget)
     local casterEntity = Ext.Entity.Get(casterUuid)
-    local spell = buildSpell(casterEntity, spellName, stats)
-    if not spell then
-        return false
-    end
-    local request = {
-        CastOptions = castOptions,
+    return {
+        CastOptions = castOptions or getCastOptions(casterUuid),
         Caster = casterEntity,
         -- Item = nil,
         -- NetGuid = "",
@@ -303,14 +279,20 @@ local function queueSpellRequest(casterUuid, spellName, targetUuid, requestUuid,
         --     StatusId = "",
         -- },
         RequestGuid = requestUuid or Utils.createUuid(),
-        Spell = spell,
+        Spell = buildSpell(casterEntity, spellName, stats),
         -- StoryActionId = 0,
-        Targets = targets,
+        Targets = buildTargets(casterUuid, spellName, targetUuid, stats.SpellType, isFriendlyTarget),
         -- field_70 = nil,
         field_A8 = 1,
     }
+end
+
+local function queueSpellRequest(casterUuid, spellName, targetUuid, requestUuid, isFriendlyTarget, castOptions, insertAtFront)
+    local request = buildSpellRequest(casterUuid, spellName, targetUuid, requestUuid, isFriendlyTarget, castOptions)
+    if not request then
+        return false
+    end
     submitSpellRequest(request, insertAtFront)
-    -- Osi.UseSpell(casterUuid, spellName, targetUuid)
     return request
 end
 
@@ -327,6 +309,10 @@ local function useSpell(casterUuid, targetUuid, spellName, isFriendlyTarget, var
     end
     if upcastLevel ~= nil then
         spellName = spellName .. "_" .. tostring(upcastLevel)
+    end
+    -- variant/upcast names don't always exist as stats
+    if not Ext.Stats.Get(spellName) then
+        return onFailed("no stats for " .. spellName)
     end
     if State.Settings.TurnBasedSwarmMode then
         local spellRange = M.Utils.convertSpellRangeToNumber(M.Utils.getSpellRange(spellName), casterUuid)
@@ -345,14 +331,9 @@ local function useSpell(casterUuid, targetUuid, spellName, isFriendlyTarget, var
             end
         end
     end
-    local requestUuid = Utils.createUuid()
-    registerActionInProgress(casterUuid, spellName, requestUuid, onCompleted, onFailed)
-    local request = queueSpellRequest(casterUuid, spellName, targetUuid, requestUuid, isFriendlyTarget)
-    if not request then
-        local err = "spell construction error"
-        debugPrint(err)
-        return onFailed(err)
-    end
+    local request = buildSpellRequest(casterUuid, spellName, targetUuid, Utils.createUuid(), isFriendlyTarget)
+    registerActionInProgress(casterUuid, spellName, request.RequestGuid, onCompleted, onFailed)
+    submitSpellRequest(request)
     onSubmitted(request)
 end
 
