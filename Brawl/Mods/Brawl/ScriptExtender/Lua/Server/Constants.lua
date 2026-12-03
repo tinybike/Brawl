@@ -461,4 +461,10 @@ Constants.EQUIPMENT_SLOTS = {
     "Underwear", "VanityBody", "VanityBoots",
 }
 
+-- SE 33 renamed the TurnOrder fields and Groups/Groups2 don't work anymore
+local se33 = Ext.Utils.Version() >= 33
+Constants.TURN_GROUPS = se33 and "CurrentGroups" or "Groups"
+Constants.TURN_NEXT_GROUPS = se33 and "NextRoundGroups" or "Groups2"
+Constants.TURN_ROUND = se33 and "Round" or "field_40"
+
 return Constants

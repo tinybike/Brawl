@@ -96,6 +96,8 @@ local function cacheNaturalInitiativeIfMissing(uuid)
     local roll = getInitiativeRoll(uuid)
     if isValidInitRoll(roll) then
         cache[uuid] = roll
+        -- GetModVariables hands back a copy, so it has to be put back to stick
+        Ext.Vars.GetModVariables(ModuleUUID).NaturalInitiative = cache
     end
 end
 
@@ -167,8 +169,8 @@ end
 
 local function getCurrentCombatRound()
     local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.field_40 then
-        return combatEntity.TurnOrder.field_40
+    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_ROUND] then
+        return combatEntity.TurnOrder[Constants.TURN_ROUND]
     end
 end
 
@@ -194,9 +196,9 @@ end
 
 local function showTurnOrderGroups()
     local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups then
+    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS] then
         print("currentCombatRound =", getCurrentCombatRound())
-        for i, group in ipairs(combatEntity.TurnOrder.Groups) do
+        for i, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
             print(formatGroupStr(i, group))
         end
     end
@@ -204,9 +206,9 @@ end
 
 local function showTurnOrderGroups2()
     local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups2 then
+    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_NEXT_GROUPS] then
         print("currentCombatRound =", getCurrentCombatRound())
-        for i, group in ipairs(combatEntity.TurnOrder.Groups2) do
+        for i, group in ipairs(combatEntity.TurnOrder[Constants.TURN_NEXT_GROUPS]) do
             print(formatGroupStr(i, group))
         end
     end
@@ -252,8 +254,8 @@ end
 
 local function reorderByInitiativeRoll(doNotReplicate)
     local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups then
-        local groups = combatEntity.TurnOrder.Groups
+    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS] then
+        local groups = combatEntity.TurnOrder[Constants.TURN_GROUPS]
         local newInitiativeRolls = getNewInitiativeRolls(groups)
         local reorderedGroups = {}
         -- Numeric for (not ipairs) because newInitiativeRolls may be sparse
@@ -276,7 +278,7 @@ local function reorderByInitiativeRoll(doNotReplicate)
             end
         end
         table.sort(reorderedGroups, function (a, b) return a.Initiative > b.Initiative end)
-        combatEntity.TurnOrder.Groups = reorderedGroups
+        combatEntity.TurnOrder[Constants.TURN_GROUPS] = reorderedGroups
         if not doNotReplicate then
             combatEntity:Replicate("TurnOrder")
         end
@@ -388,11 +390,11 @@ end
 
 local function setTurnActive(uuid)
     local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups then
+    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS] then
         local groupSpecial = nil
         local groupsPlayers = {}
         local groupsEnemies = {}
-        for _, group in ipairs(combatEntity.TurnOrder.Groups) do
+        for _, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
             if isInGroup(group, uuid) then
                 groupSpecial = group
             else
@@ -405,29 +407,29 @@ local function setTurnActive(uuid)
             end
         end
         if groupSpecial then
-            combatEntity.TurnOrder.Groups[1] = groupSpecial
+            combatEntity.TurnOrder[Constants.TURN_GROUPS][1] = groupSpecial
             local numPlayerGroups = #groupsPlayers
             for i = 1, numPlayerGroups do
-                combatEntity.TurnOrder.Groups[1 + i] = groupsPlayers[i]
+                combatEntity.TurnOrder[Constants.TURN_GROUPS][1 + i] = groupsPlayers[i]
             end
             for i = 1, #groupsEnemies do
-                combatEntity.TurnOrder.Groups[1 + i + numPlayerGroups] = groupsEnemies[i]
+                combatEntity.TurnOrder[Constants.TURN_GROUPS][1 + i + numPlayerGroups] = groupsEnemies[i]
             end
             combatEntity:Replicate("TurnOrder")
         end
     end
 end
 
--- Rebuild TurnOrder.Groups from Session.Players (controlled first), splitting the consolidated party group into single-member groups so the controlled
+-- Rebuild TurnOrder[Constants.TURN_GROUPS] from Session.Players (controlled first), splitting the consolidated party group into single-member groups so the controlled
 -- character occupies the first slot. Existing enemy groups are preserved verbatim after the player block.  After the Replicate, a refresher combat
 -- helper is spawned so the topbar re-sorts.
 local function setPlayerTurnsActive()
     local combatEntity = Utils.getCombatEntity()
-    if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups) then
+    if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS]) then
         return
     end
     local round, team
-    for _, group in ipairs(combatEntity.TurnOrder.Groups) do
+    for _, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
         if group.IsPlayer then
             round = group.Round
             team = group.Team
@@ -482,7 +484,7 @@ local function setPlayerTurnsActive()
     end
     -- Whole-table assignment: replaces Groups with EXACTLY the player single-member groups, no enemies, no duplicate ghost entries.
     -- (Per-index writes leave behind duplicate-player ghosts in the slots originally held by enemies - see prior memory.)
-    combatEntity.TurnOrder.Groups = groupsPlayers
+    combatEntity.TurnOrder[Constants.TURN_GROUPS] = groupsPlayers
     local uuid = combatEntity.CombatState.MyGuid
     if State.Session.TurnOrderListener[uuid] then
         Ext.Entity.Unsubscribe(State.Session.TurnOrderListener[uuid])
@@ -491,6 +493,7 @@ local function setPlayerTurnsActive()
     State.Session.TurnOrderListener[uuid] = Ext.Entity.Subscribe("TurnOrder", function (entity, _, _)
         if entity and entity.CombatState and entity.CombatState.MyGuid then
             Ext.Entity.Unsubscribe(State.Session.TurnOrderListener[uuid])
+            State.Session.TurnOrderListener[uuid] = nil
             local refresher = spawnCombatHelper(uuid, true)
             if refresher then
                 if not State.Session.RefresherCombatHelper[uuid] then
@@ -511,15 +514,15 @@ local function dumpTurnOrderState(label)
         print("[ROUND_DEBUG] no combat entity / no TurnOrder")
         return
     end
-    if combatEntity.TurnOrder.Groups then
+    if combatEntity.TurnOrder[Constants.TURN_GROUPS] then
         print("[ROUND_DEBUG] -- Groups --")
-        for i, group in ipairs(combatEntity.TurnOrder.Groups) do
+        for i, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
             print("[ROUND_DEBUG] " .. formatGroupStr(i, group))
         end
     end
-    if combatEntity.TurnOrder.Groups2 then
+    if combatEntity.TurnOrder[Constants.TURN_NEXT_GROUPS] then
         print("[ROUND_DEBUG] -- Groups2 --")
-        for i, group in ipairs(combatEntity.TurnOrder.Groups2) do
+        for i, group in ipairs(combatEntity.TurnOrder[Constants.TURN_NEXT_GROUPS]) do
             print("[ROUND_DEBUG] " .. formatGroupStr(i, group))
         end
     end

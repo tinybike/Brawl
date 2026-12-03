@@ -13,10 +13,12 @@ local function debugDisplay(fn, src, ...)
 end
 
 local function debugPrint(...)
+    if not Constants.DEBUG_LOGGING then return end
     debugDisplay(_P, (debug.getinfo(2, "S") or {}).short_src, ...)
 end
 
 local function debugDump(...)
+    if not Constants.DEBUG_LOGGING then return end
     debugDisplay(_D, (debug.getinfo(2, "S") or {}).short_src, ...)
 end
 
