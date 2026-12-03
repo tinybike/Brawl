@@ -161,9 +161,9 @@ local function getEnemyList(isBeforePlayer)
     local enemyList = {}
     local excludedEnemyList = {}
     local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups then
+    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS] then
         local playerGroupFound = false
-        for i, group in ipairs(combatEntity.TurnOrder.Groups) do
+        for i, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
             if group.IsPlayer then
                 debugPrint("got to player group", i)
                 playerGroupFound = true
@@ -707,10 +707,10 @@ local function buildSwarmSlots()
     local slots = {}
     local currentEnemyRun = nil
     local combatEntity = Utils.getCombatEntity()
-    if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups) then
+    if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS]) then
         return slots
     end
-    for _, group in ipairs(combatEntity.TurnOrder.Groups) do
+    for _, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
         if group.IsPlayer then
             if currentEnemyRun and #currentEnemyRun > 0 then
                 table.insert(slots, {kind = "enemyRun", uuids = currentEnemyRun})
