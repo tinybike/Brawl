@@ -161,10 +161,12 @@ local function getArchetype(uuid)
             archetype = "healer_melee"
         elseif archetype:find("melee_magic") ~= nil then
             archetype = "melee_magic"
-        elseif archetype:find("ranged") ~= nil then
-            archetype = "ranged"
+        elseif archetype:find("monk") ~= nil then
+            archetype = "monk"
         elseif archetype:find("healer") ~= nil then
             archetype = "healer"
+        elseif archetype:find("ranged") ~= nil then
+            archetype = "ranged"
         elseif archetype:find("mage") ~= nil then
             archetype = "mage"
         else
