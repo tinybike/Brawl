@@ -433,7 +433,11 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
     onSuccess = onSuccess or noop
     onFailed = onFailed or noop
     debugPrint(M.Utils.getDisplayName(uuid), "moveIntoPositionForSpell", M.Utils.getDisplayName(targetUuid), spellName, bonusActionOnly)
-    local swarmTurnActiveInitial = State.Session.SwarmTurnActive
+    -- the swarm run this move belongs to, so callbacks can tell if it ended (or a new one started) meanwhile
+    local swarmRun = State.Session.SwarmRun
+    local function swarmRunOver()
+        return State.Settings.TurnBasedSwarmMode and swarmRun ~= nil and State.Session.SwarmRun ~= swarmRun
+    end
     local spellRange = getEffectiveSpellRange(uuid, spellName)
     debugPrint(M.Utils.getDisplayName(uuid), "got effective spell range", spellName, spellRange)
     -- if unit can’t move at all (sentinel foe etc)
@@ -484,16 +488,12 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
             debugPrint(M.Utils.getDisplayName(uuid), "dashing")
             return Actions.useSpellOnTarget(uuid, uuid, dashSpellName, true, function (request)
                 debugPrint(M.Utils.getDisplayName(uuid), "dash request submitted", dashSpellName)
-                local swarmActors
-                if swarmTurnActiveInitial then
-                    swarmActors = State.Session.SwarmActors
-                end
-                Swarm.startActionSequenceFailsafeTimer(M.Roster.getBrawlerByUuid(uuid), request, swarmTurnActiveInitial, swarmActors, onFailed)
+                Swarm.startActionSequenceFailsafeTimer(M.Roster.getBrawlerByUuid(uuid), request, swarmRun, swarmRun and swarmRun.actors, onFailed)
             end, function (spellName)
                 debugPrint(M.Utils.getDisplayName(uuid), "dash ok", spellName)
                 Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
                     -- if this is an NPC acting during Swarm Turn, make sure the swarm turn is still active now
-                    if State.Settings.TurnBasedSwarmMode and swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
+                    if swarmRunOver() then
                         return onFailed("swarm turn expired (dash)")
                     end
                     tryMove(getRemainingMovementByUuid(uuid), Resources.getBonusActionPointsRemaining(uuid) > 0, true)
@@ -516,7 +516,10 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
         -- queue pathfinding
         local goalPos = {gx, gy, gz}
         local path = Ext.Level.BeginPathfinding(Ext.Entity.Get(uuid), goalPos, function (path)
-            -- Osi.RequestPing(goalPos[1], goalPos[2], goalPos[3], Osi.GetHostCharacter(), "")
+            -- pathfinding is async, the swarm turn can be over by the time this comes back
+            if swarmRunOver() then
+                return onFailed("swarm turn expired (path)")
+            end
             if not path or not path.GoalFound or #path.Nodes == 0 then
                 -- if no path, try teleporting if we have one available
                 local teleportSpellName = selectTeleport(uuid)
@@ -527,16 +530,12 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
                     debugPrint(M.Utils.getDisplayName(uuid), "teleport request submitted", teleportSpellName)
                     -- NB: need to do this for RT also for RIC?
                     if State.Settings.TurnBasedSwarmMode then
-                        local swarmActors
-                        if swarmTurnActiveInitial then
-                            swarmActors = State.Session.SwarmActors
-                        end
-                        Swarm.startActionSequenceFailsafeTimer(M.Roster.getBrawlerByUuid(uuid), request, swarmTurnActiveInitial, swarmActors, onFailed)
+                        Swarm.startActionSequenceFailsafeTimer(M.Roster.getBrawlerByUuid(uuid), request, swarmRun, swarmRun and swarmRun.actors, onFailed)
                     end
                 end, function (spellName)
                     debugPrint(M.Utils.getDisplayName(uuid), "teleport ok", spellName)
                     Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-                        if State.Settings.TurnBasedSwarmMode and swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
+                        if swarmRunOver() then
                             return onFailed("swarm turn expired (teleport)")
                         end
                         tryMove(getRemainingMovementByUuid(uuid), isDashAvailable, isBonusDashOnly)
@@ -645,28 +644,42 @@ local function hasActiveSpeedBoostStatus(uuid)
     return false
 end
 
+-- The character template gets saved, so a reload or reset in the middle of a boost used to bake it in for good.
+-- The root template comes from the pak and we never write to it, so if the base is way above it (dash/haste
+-- leftovers, they compound) put it back. Some characters are legitimately a bit faster than their root, leave those.
+local function getBaseSpeeds(uuid, template)
+    local sprint, run = template.MovementSpeedSprint, template.MovementSpeedRun
+    local cached = State.Session.DashSpeedBoosts[uuid]
+    if cached then
+        sprint, run = cached.Sprint, cached.Run
+    end
+    local rootId = template.TemplateName
+    if rootId and rootId ~= "" and rootId ~= template.Id then
+        local root = Ext.Template.GetRootTemplate(rootId)
+        if root and root.MovementSpeedRun and root.MovementSpeedRun > 0 and run > root.MovementSpeedRun*1.45 then
+            sprint = math.min(sprint, root.MovementSpeedSprint)
+            run = root.MovementSpeedRun
+        end
+    end
+    return sprint, run
+end
+
 local function updateSpeedBoost(uuid)
     local entity = Ext.Entity.Get(uuid)
     if not entity or not entity.ServerCharacter or not entity.ServerCharacter.Template then return end
     local template = entity.ServerCharacter.Template
-    local boost = State.Session.DashSpeedBoosts[uuid]
-    if not boost then
-        boost = {
-            Sprint = template.MovementSpeedSprint,
-            Run = template.MovementSpeedRun,
-        }
-        State.Session.DashSpeedBoosts[uuid] = boost
-    end
+    local sprint, run = getBaseSpeeds(uuid, template)
     local multiplier = computeSpeedMultiplier(uuid)
     if multiplier <= 1.0 then
-        template.MovementSpeedSprint = boost.Sprint
-        template.MovementSpeedRun = boost.Run
+        template.MovementSpeedSprint = sprint
+        template.MovementSpeedRun = run
         State.Session.DashSpeedBoosts[uuid] = nil
-        debugPrint("Speed boost removed from", M.Utils.getDisplayName(uuid))
+        debugPrint("Speed boost removed from", uuid)
     else
-        template.MovementSpeedSprint = boost.Sprint * multiplier
-        template.MovementSpeedRun = boost.Run * multiplier
-        debugPrint("Speed boost updated for", M.Utils.getDisplayName(uuid), "x" .. multiplier)
+        State.Session.DashSpeedBoosts[uuid] = {Sprint = sprint, Run = run}
+        template.MovementSpeedSprint = sprint * multiplier
+        template.MovementSpeedRun = run * multiplier
+        debugPrint("Speed boost updated for", uuid, multiplier)
     end
 end
 
@@ -677,10 +690,9 @@ local function removeAllDashSpeedBoosts()
     end
     for _, uuid in ipairs(uuids) do
         local entity = Ext.Entity.Get(uuid)
-        local boost = State.Session.DashSpeedBoosts[uuid]
-        if entity and entity.ServerCharacter and entity.ServerCharacter.Template and boost then
-            entity.ServerCharacter.Template.MovementSpeedSprint = boost.Sprint
-            entity.ServerCharacter.Template.MovementSpeedRun = boost.Run
+        if entity and entity.ServerCharacter and entity.ServerCharacter.Template then
+            local template = entity.ServerCharacter.Template
+            template.MovementSpeedSprint, template.MovementSpeedRun = getBaseSpeeds(uuid, template)
         end
         State.Session.DashSpeedBoosts[uuid] = nil
     end
