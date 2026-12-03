@@ -560,6 +560,23 @@ useExtraAttacks = function (brawler, run, swarmActors, callback)
     end)
 end
 
+-- enemies get a per-turn failsafe from the run, companions on autopilot need one too: if the game drops one of
+-- their casts without a completed or failed event they'd hold the whole party's turn forever
+local companionFailsafes = {}
+
+local function startCompanionFailsafe(uuid)
+    if companionFailsafes[uuid] then
+        Ext.Timer.Cancel(companionFailsafes[uuid])
+    end
+    companionFailsafes[uuid] = Ext.Timer.WaitFor(Constants.ENEMY_TURN_FAILSAFE_TIMEOUT, function ()
+        companionFailsafes[uuid] = nil
+        if State.Session.QueuedCompanionAIAction[uuid] and M.Utils.isActiveCombatTurn(uuid) then
+            debugPrint("companion turn failsafe expired, ending turn", uuid)
+            setTurnComplete(uuid)
+        end
+    end)
+end
+
 local function swarmAction(brawler, swarmActors)
     debugPrint(brawler.displayName, "swarmAction")
     local run = State.Session.SwarmRun
@@ -569,6 +586,7 @@ local function swarmAction(brawler, swarmActors)
             completeFor(run, uuid)
         end)
     elseif State.Session.QueuedCompanionAIAction[brawler.uuid] then
+        startCompanionFailsafe(brawler.uuid)
         useRemainingActions(brawler, false)
     end
 end
