@@ -473,6 +473,7 @@ local function buildSpellTable()
     local spellTable = {}
     local spellTableByName = {}
     local seen = {}
+    local skipped = {}
     for _, spellType in ipairs(Constants.ALL_SPELL_TYPES) do
         spellTable[spellType] = {}
     end
@@ -496,7 +497,12 @@ local function buildSpellTable()
         if not types[1] then
             return
         end
-        local info = getSpellInfo(spellName, spell)
+        -- other mods' spells can have data we don't expect, skip those instead of losing the whole table
+        local ok, info = pcall(getSpellInfo, spellName, spell)
+        if not ok then
+            skipped[#skipped + 1] = spellName
+            return
+        end
         if not info then
             return
         end
@@ -520,6 +526,9 @@ local function buildSpellTable()
         else
             addSpell(spellName, spell)
         end
+    end
+    if skipped[1] then
+        print(string.format("[Brawl] skipped %d spells it couldn't read, e.g. %s", #skipped, table.concat(skipped, ", ", 1, math.min(5, #skipped))))
     end
     State.Session.SpellTable = spellTable
     State.Session.SpellTableByName = spellTableByName
