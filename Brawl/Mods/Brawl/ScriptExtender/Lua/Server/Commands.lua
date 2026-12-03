@@ -22,6 +22,71 @@ local function setAwaitingTarget(uuid, awaitingTarget)
     end
 end
 
+-- Takes a peer id or a user id, peerToUserId gives the same answer for both
+local function isHostUser(id)
+    local hostUuid = Osi.GetHostCharacter()
+    return hostUuid ~= nil and id ~= nil and Utils.peerToUserId(id) == Osi.GetReservedUserID(hostUuid)
+end
+
+-- Marker goes on with -1 so it has to come off by hand, otherwise it sticks to the body for good
+local TARGET_MARKER_STATUS = "LOW_HAG_MUSHROOM_VFX"
+
+local function clearMarkedTarget(playerUuid)
+    local targetUuid = State.Session.PlayerMarkedTarget[playerUuid]
+    if targetUuid then
+        State.Session.PlayerMarkedTarget[playerUuid] = nil
+        for _, otherTarget in pairs(State.Session.PlayerMarkedTarget) do
+            if otherTarget == targetUuid then
+                return
+            end
+        end
+        Osi.RemoveStatus(targetUuid, TARGET_MARKER_STATUS)
+    end
+end
+
+local function clearMarksOn(targetUuid)
+    local wasMarked = false
+    for playerUuid, markedUuid in pairs(State.Session.PlayerMarkedTarget) do
+        if markedUuid == targetUuid then
+            State.Session.PlayerMarkedTarget[playerUuid] = nil
+            wasMarked = true
+        end
+    end
+    if wasMarked then
+        Osi.RemoveStatus(targetUuid, TARGET_MARKER_STATUS)
+    end
+end
+
+local function clearMarksOutOfCombat()
+    for playerUuid, targetUuid in pairs(State.Session.PlayerMarkedTarget) do
+        if Osi.IsInCombat(playerUuid) ~= 1 or Osi.IsInCombat(targetUuid) ~= 1 then
+            clearMarkedTarget(playerUuid)
+        end
+    end
+end
+
+-- Saves from 2.1.x (or saved mid-fight) can have the marker stuck on enemies and bodies. It's a vanilla status,
+-- so only take off permanent copies from non-party characters that are dead or hostile, which is all we ever marked.
+local function removeLeftoverMarkers()
+    local hostUuid = Osi.GetHostCharacter()
+    if not hostUuid then
+        return
+    end
+    for _, entity in ipairs(Ext.Entity.GetAllEntitiesWithComponent("ServerCharacter")) do
+        local uuid = entity.Uuid and entity.Uuid.EntityUuid
+        if uuid and Utils.hasStatus(entity, TARGET_MARKER_STATUS) and Osi.IsPartyMember(uuid, 1) ~= 1
+                and (Osi.IsDead(uuid) == 1 or Osi.IsEnemy(hostUuid, uuid) == 1) then
+            for _, status in ipairs(entity.ServerCharacter.StatusManager.Statuses) do
+                if status.StatusId == TARGET_MARKER_STATUS and status.CurrentLifeTime < 0 then
+                    debugPrint("Removing leftover target marker", uuid, M.Utils.getDisplayName(uuid))
+                    Osi.RemoveStatus(uuid, TARGET_MARKER_STATUS)
+                    break
+                end
+            end
+        end
+    end
+end
+
 local function disableCompanionAI()
     debugPrint("companion ai disabled")
     State.Settings.CompanionAIEnabled = false
@@ -78,19 +143,25 @@ local function enableFullAuto()
     modStatusMessage("Full Auto Enabled")
 end
 
-local function toggleCompanionAI()
-    if State.Settings.CompanionAIEnabled then
-        disableCompanionAI()
-    else
-        enableCompanionAI()
+-- The setters only act on an actual change. The hotkeys call MCM.Set and then the setter, and MCM's saved
+-- event may run the same setter before or after that, so whichever comes second does nothing.
+local function setCompanionAI(enabled)
+    if enabled ~= State.Settings.CompanionAIEnabled then
+        if enabled then
+            enableCompanionAI()
+        else
+            disableCompanionAI()
+        end
     end
 end
 
-local function toggleFullAuto()
-    if State.Settings.FullAuto then
-        disableFullAuto()
-    else
-        enableFullAuto()
+local function setFullAuto(enabled)
+    if enabled ~= State.Settings.FullAuto then
+        if enabled then
+            enableFullAuto()
+        else
+            disableFullAuto()
+        end
     end
 end
 
@@ -117,11 +188,13 @@ local function enableMod(noNotify)
     end
 end
 
-local function toggleMod()
-    if State.Settings.ModEnabled then
-        disableMod()
-    else
-        enableMod()
+local function setModEnabled(enabled)
+    if enabled ~= State.Settings.ModEnabled then
+        if enabled then
+            enableMod()
+        else
+            disableMod()
+        end
     end
 end
 
@@ -150,7 +223,7 @@ end
 local function buildClosestEnemyBrawlers(playerUuid)
     local maxTargets = 10
     if State.Session.PlayerMarkedTarget[playerUuid] and not M.Utils.isAliveAndCanFight(State.Session.PlayerMarkedTarget[playerUuid]) then
-        State.Session.PlayerMarkedTarget[playerUuid] = nil
+        clearMarkedTarget(playerUuid)
     end
     local playerEntity = Ext.Entity.Get(playerUuid)
     local playerPos = playerEntity.Transform.Transform.Translate
@@ -230,13 +303,11 @@ local function selectNextEnemyBrawler(playerUuid, isNext)
         end
     end
     if nextTargetUuid then
-        if State.Session.PlayerMarkedTarget[playerUuid] ~= nil then
-            Osi.RemoveStatus(State.Session.PlayerMarkedTarget[playerUuid], "LOW_HAG_MUSHROOM_VFX")
-        end
+        clearMarkedTarget(playerUuid)
         debugPrint("pinging next target", nextTargetUuid)
         local x, y, z = M.Osi.GetPosition(nextTargetUuid)
         Osi.RequestPing(x, y, z, nextTargetUuid, playerUuid)
-        Osi.ApplyStatus(nextTargetUuid, "LOW_HAG_MUSHROOM_VFX", -1)
+        Osi.ApplyStatus(nextTargetUuid, TARGET_MARKER_STATUS, -1)
         State.Session.PlayerMarkedTarget[playerUuid] = nextTargetUuid
     end
 end
@@ -558,6 +629,9 @@ local function onRequestHeal(data)
 end
 
 local function onChangeTactics(data)
+    if not isHostUser(data.UserID) then
+        return
+    end
     for i, tactics in ipairs(Constants.COMPANION_TACTICS) do
         if tactics == State.Settings.CompanionTactics then
             State.Settings.CompanionTactics = Constants.COMPANION_TACTICS[(i % #Constants.COMPANION_TACTICS) + 1]
@@ -571,17 +645,25 @@ local function onChangeTactics(data)
 end
 
 local function onModToggle(data)
-    if MCM then
-        MCM.Set("mod_enabled", not State.Settings.ModEnabled)
+    if not isHostUser(data.UserID) then
+        return
     end
-    toggleMod()
+    local enabled = not State.Settings.ModEnabled
+    if MCM then
+        MCM.Set("mod_enabled", enabled)
+    end
+    setModEnabled(enabled)
 end
 
 local function onCompanionAIToggle(data)
-    if MCM then
-        MCM.Set("companion_ai_enabled", not State.Settings.CompanionAIEnabled)
+    if not isHostUser(data.UserID) then
+        return
     end
-    toggleCompanionAI()
+    local enabled = not State.Settings.CompanionAIEnabled
+    if MCM then
+        MCM.Set("companion_ai_enabled", enabled)
+    end
+    setCompanionAI(enabled)
 end
 
 local function onQueueCompanionAIActions(data)
@@ -589,20 +671,29 @@ local function onQueueCompanionAIActions(data)
 end
 
 local function onFullAutoToggle(data)
-    if MCM then
-        MCM.Set("full_auto", not State.Settings.FullAuto)
+    if not isHostUser(data.UserID) then
+        return
     end
-    toggleFullAuto()
+    local enabled = not State.Settings.FullAuto
+    if MCM then
+        MCM.Set("full_auto", enabled)
+    end
+    setFullAuto(enabled)
 end
 
 local function onLeaderboardToggle(data)
     Leaderboard.showForUser(data.UserID)
 end
 
+-- Non-hosts still get the menu sent back so their checkbox snaps back to the real value
 local function onLeaderboardSetEnabled(data)
-    local enabled = (data.Payload == "true")
-    State.Settings.LeaderboardEnabled = enabled
-    MCM.Set("leaderboard_enabled", enabled)
+    if isHostUser(data.UserID) then
+        local enabled = (data.Payload == "true")
+        State.Settings.LeaderboardEnabled = enabled
+        if MCM then
+            MCM.Set("leaderboard_enabled", enabled)
+        end
+    end
     Leaderboard.showForUser(data.UserID)
 end
 
@@ -679,13 +770,11 @@ local function postLoadoutsToUser(userId)
     end)
     for _, c in ipairs(characters) do c._order = nil end
     -- Only the host edits the global summon mode; other users get isHost=false and the client hides those checkboxes.
-    local hostUuid = M.Osi.GetHostCharacter()
-    local hostUserId = hostUuid and State.Session.Players and State.Session.Players[hostUuid] and State.Session.Players[hostUuid].userId
     local payload = {
         characters = characters,
         summonMode = Loadouts.getSummonReactionMode(),
         sharedCampChestAccess = Loadouts.getSharedCampChestAccess(),
-        isHost = userId == hostUserId,
+        isHost = isHostUser(userId),
     }
     Ext.ServerNet.PostMessageToUser(userId, "Loadouts", Ext.Json.Stringify(payload))
 end
@@ -754,10 +843,7 @@ local function onSetSummonReactionMode(data)
     local userId = Utils.peerToUserId(data.UserID)
     local mode = data.Payload
     if mode ~= "manual" and mode ~= "all_on" and mode ~= "all_off" then return end
-    -- Host-only: silently drop attempts from other users.
-    local hostUuid = M.Osi.GetHostCharacter()
-    local hostUserId = hostUuid and State.Session.Players and State.Session.Players[hostUuid] and State.Session.Players[hostUuid].userId
-    if userId ~= hostUserId then return end
+    if not isHostUser(userId) then return end
     Loadouts.setSummonReactionMode(mode)
     Loadouts.applySummonOverrideToAll()
     postLoadoutsToUser(userId)
@@ -765,29 +851,9 @@ end
 
 local function onSetSharedCampChestAccess(data)
     local userId = Utils.peerToUserId(data.UserID)
-    local hostUuid = M.Osi.GetHostCharacter()
-    local hostUserId = hostUuid and State.Session.Players and State.Session.Players[hostUuid] and State.Session.Players[hostUuid].userId
-    if userId ~= hostUserId then return end
+    if not isHostUser(userId) then return end
     Loadouts.setSharedCampChestAccess(data.Payload == "1")
     postLoadoutsToUser(userId)
-end
-
-local function onMCMModEnabled(value)
-    State.Settings.ModEnabled = value
-    if State.Settings.ModEnabled then
-        enableMod()
-    else
-        disableMod()
-    end
-end
-
-local function onMCMCompanionAIEnabled(value)
-    State.Settings.CompanionAIEnabled = value
-    if State.Settings.CompanionAIEnabled then
-        enableCompanionAI()
-    else
-        disableCompanionAI()
-    end
 end
 
 local function onMCMTruePause(value)
@@ -807,15 +873,6 @@ local function onMCMHitpointsMultiplier(value)
                 State.modifyHitpoints(brawlerUuid)
             end
         end
-    end
-end
-
-local function onMCMFullAuto(value)
-    State.Settings.FullAuto = value
-    if State.Settings.FullAuto then
-        enableFullAuto()
-    else
-        disableFullAuto()
     end
 end
 
@@ -840,6 +897,9 @@ local function onMCMMaxPartySize(maxPartySize)
 end
 
 local function onMCMTurnBasedSwarmMode(value)
+    if value == State.Settings.TurnBasedSwarmMode then
+        return
+    end
     State.Settings.TurnBasedSwarmMode = value
     State.Session.SwarmCurrentRoundMode = nil  -- clear stale per-round cache when toggling modes mid-game
     -- Mode switch can transiently end/restart engine combat; suppress autospawn that resulting EnteredCombat would otherwise trigger.
@@ -864,11 +924,14 @@ local function onMCMTurnBasedSwarmMode(value)
 end
 
 local function onModeToggle(data)
-    local toggle = not State.Settings.TurnBasedSwarmMode
-    if MCM then
-        MCM.Set("turn_based_swarm_mode", toggle)
+    if not isHostUser(data.UserID) then
+        return
     end
-    onMCMTurnBasedSwarmMode(toggle)
+    local swarmMode = not State.Settings.TurnBasedSwarmMode
+    if MCM then
+        MCM.Set("turn_based_swarm_mode", swarmMode)
+    end
+    onMCMTurnBasedSwarmMode(swarmMode)
 end
 
 local function onMCMExcludeEnemyTiers(excludeEnemyTier)
@@ -963,6 +1026,11 @@ end
 
 return {
     setAwaitingTarget = setAwaitingTarget,
+    isHostUser = isHostUser,
+    clearMarkedTarget = clearMarkedTarget,
+    clearMarksOn = clearMarksOn,
+    clearMarksOutOfCombat = clearMarksOutOfCombat,
+    removeLeftoverMarkers = removeLeftoverMarkers,
     enableMod = enableMod,
     disableMod = disableMod,
     dumpFullState = dumpFullState,
@@ -1003,15 +1071,15 @@ return {
         ChangeTactics = onChangeTactics,
     },
     MCMSettingSaved = {
-        mod_enabled = onMCMModEnabled,
-        companion_ai_enabled = onMCMCompanionAIEnabled,
+        mod_enabled = setModEnabled,
+        companion_ai_enabled = setCompanionAI,
         true_pause = onMCMTruePause,
         auto_pause_on_downed = function (v) State.Settings.AutoPauseOnDowned = v end,
         auto_pause_on_combat_start = function (v) State.Settings.AutoPauseOnCombatStart = v end,
         action_interval = function (v) State.Settings.ActionInterval = v end,
         combat_round_duration = function (v) State.Settings.CombatRoundDuration = v end,
         hitpoints_multiplier = onMCMHitpointsMultiplier,
-        full_auto = onMCMFullAuto,
+        full_auto = setFullAuto,
         active_character_archetype = onMCMActiveCharacterArchetype,
         companion_tactics = function (v) State.Settings.CompanionTactics = v end,
         defensive_tactics_max_distance = function (v) State.Settings.DefensiveTacticsMaxDistance = v end,
