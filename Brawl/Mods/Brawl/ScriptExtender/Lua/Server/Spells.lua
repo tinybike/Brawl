@@ -173,19 +173,6 @@ local function getSpellTypeByName(name)
     end
 end
 
-local function getCantripDamage(str, level)
-    local sides = tonumber(str)
-    local numDice
-    if level >= 10 then
-        numDice = 3
-    elseif level >= 5 then
-        numDice = 2
-    else
-        numDice = 1
-    end
-    return tostring(numDice*(sides + 1)/2)
-end
-
 local function isWeaponOrUnarmed(value)
     local keywords = {
         "MainMeleeWeapon",
@@ -207,53 +194,67 @@ local function isWeaponOrUnarmed(value)
     return false
 end
 
-local function calculateMean(value, level)
-    -- Substitute ClassLevel (and related compound variables) BEFORE the bare
-    -- "Level" substitution to avoid "ClassLevel" → "Class<N>" breakage.
-    local str = tostring(value)
-        :gsub("ClassLevel", tostring(level))
-        :gsub("CharacterLevel", tostring(level))
-        :gsub("Level", tostring(level))
-    local numDice, numSides = str:match("(%d+)d(%d+)")
-    local mean = 0
-    if numDice and numSides then
-        numDice = tonumber(numDice)
-        numSides = tonumber(numSides)
-        mean = numDice*(numSides + 1)/2
-        str = str:gsub("%d+d%d+", tostring(mean))
-    end
-    local func, err = load("return " .. str)
-    if func then
-        local ok, result = pcall(func)
-        if ok then
-            return result
-        end
-    end
-    return tonumber(str) or mean
+-- Damage/heal formulas get compiled once and evaluated per caster, since they depend on the caster's level and
+-- ability mods. Anything we don't know (weapon damage, LevelMapValue(SneakAttack)...) counts as 0.
+local casterVars = {}
+local formulaEnv = setmetatable({max = math.max, min = math.min}, {__index = function (_, k)
+    return casterVars[k] or 0
+end})
+local compiledFormulas = {}
+
+local function substituteCantripDice(str)
+    return (str:gsub("LevelMapValue%(D(%d+)Cantrip%)", function (sides)
+        return "CantripDice*" .. tostring((tonumber(sides) + 1)/2)
+    end))
 end
 
-local function parseTooltipDamage(damageString, level)
-    damageString = damageString:gsub("LevelMapValue%(([^)]+)%)", function (levelMapValueArg)
-        local cantripDieString = levelMapValueArg:match("D(%d+)Cantrip")
-        if cantripDieString then
-            return tostring(getCantripDamage(cantripDieString, level))
+-- Returns a number, or {fn = compiled formula, dice = average of just the dice as a fallback}
+local function compileFormula(expr)
+    expr = tostring(expr)
+    if compiledFormulas[expr] then
+        return compiledFormulas[expr]
+    end
+    local dice = 0
+    local str = substituteCantripDice(expr)
+        :gsub("ClassLevel%(%w*%)", "Level")
+        :gsub("ClassLevel", "Level")
+        :gsub("CharacterLevel", "Level")
+        :gsub("(%d+)d(%d+)", function (numDice, numSides)
+            local mean = tonumber(numDice)*(tonumber(numSides) + 1)/2
+            dice = dice + mean
+            return "(" .. tostring(mean) .. ")"
+        end)
+    local formula = dice
+    -- SE has its own load() with a different signature, so the env goes in as an argument instead
+    local fn = load("local _ENV = ...; return " .. str)
+    if fn then
+        if str:find("%a") then
+            formula = {fn = fn, dice = dice}
+        else
+            local ok, result = pcall(fn, formulaEnv)
+            if ok and type(result) == "number" then
+                formula = result
+            end
         end
-    end)
+    end
+    compiledFormulas[expr] = formula
+    return formula
+end
+
+local function parseTooltipDamage(damageString)
+    damageString = substituteCantripDice(damageString)
     local isWeaponOrUnarmedDamage = false
-    local totalDamage = 0
+    local formulas = {}
     for rawArg in damageString:gmatch("DealDamage%(([^%)]+)%)") do
         local damageValue = rawArg:match("([^,]+)")
         if damageValue then
             if isWeaponOrUnarmed(damageValue) then
                 isWeaponOrUnarmedDamage = true
             end
-            local meanVal = calculateMean(damageValue, level)
-            if meanVal then
-                totalDamage = totalDamage + meanVal
-            end
+            table.insert(formulas, compileFormula(damageValue))
         end
     end
-    return isWeaponOrUnarmedDamage, totalDamage
+    return isWeaponOrUnarmedDamage, formulas
 end
 
 local function checkForUnarmedDamage(spell)
@@ -300,7 +301,7 @@ end
 
 -- NB: some weird stuff gets picked up by this, probably need a finer-grained classification
 -- (for example Teleportation_Revivify_Deva, Target_TAD_TransfuseHealth, Target_Regenerate all have RegainHitPoints functors -- what other examples are there...?)
-local function checkForDirectHeal(spell, level)
+local function checkForDirectHeal(spell)
     if spell and spell.SpellProperties then
         local spellName = spell.Name
         if spellName == "Teleportation_Revivify_Deva" or spellName == "Target_TAD_TransfuseHealth" or string.find(spellName, "Target_Regenerate", 1, true) == 1 then
@@ -313,7 +314,7 @@ local function checkForDirectHeal(spell, level)
                 if functors then
                     for _, functor in ipairs(functors) do
                         if functor.TypeId == "RegainHitPoints" then
-                            return true, calculateMean(functor.HitPoints.Code, level)
+                            return true, compileFormula(functor.HitPoints.Code)
                         end
                     end
                 end
@@ -349,7 +350,7 @@ end
 
 local function isSingleSelect(spellName)
     local stats = Ext.Stats.Get(spellName)
-    if stats.SpellFlags then
+    if stats and stats.SpellFlags then
         for _, flag in ipairs(stats.SpellFlags) do
             if flag == "IgnorePreviouslyPickedEntities" then
                 return true
@@ -363,73 +364,68 @@ local function isShout(spellName)
     return Utils.startsWith(spellName, "Shout_")
 end
 
-local function getSpellInfo(spellType, spellName, hostLevel)
-    local spell = Ext.Stats.Get(spellName)
-    if isSpellOfType(spell, spellType) then
-        local outOfCombatOnly = false
-        for _, req in ipairs(spell.Requirements) do
-            if req.Requirement == "Combat" and req.Not == true then
-                outOfCombatOnly = true
-            end
+local function getSpellInfo(spellName, spell)
+    local outOfCombatOnly = false
+    for _, req in ipairs(spell.Requirements) do
+        if req.Requirement == "Combat" and req.Not == true then
+            outOfCombatOnly = true
         end
-        local hasVerbalComponent = false
-        for _, flag in ipairs(spell.SpellFlags) do
-            if flag == "HasVerbalComponent" then
-                hasVerbalComponent = true
-            end
-        end
-        local isWeaponOrUnarmedDamage, averageDamage = parseTooltipDamage(spell.TooltipDamageList, hostLevel)
-        local costs = parseSpellCosts(spell, "UseCosts")
-        local hitCosts = parseSpellCosts(spell, "HitCosts")
-        for hitCost, hitCostAmount in pairs(hitCosts) do
-            if hitCost == "LongRest" or hitCost == "ShortRest" then
-                costs[hitCost] = costs[hitCost] or hitCostAmount
-            else
-                -- Exclude weird edge cases, e.g. Projectile_EnsnaringStrike_4, Projectile_Smite_Banishing_7, etc.
-                if hitCostAmount and costs[hitCost] then
-                    return nil
-                end
-                costs[hitCost] = hitCostAmount
-            end
-        end
-        local directHeal, averageHealing = checkForDirectHeal(spell, hostLevel)
-        local spellInfo = {
-            level = spell.Level,
-            areaRadius = tonumber(spell.AreaRadius) or 0,
-            damageType = spell.DamageType,
-            isGapCloser = spell.SpellType == "Rush",
-            isSpell = spell.SpellSchool ~= "None",
-            isEvocation = spell.SpellSchool == "Evocation",
-            targetRadius = spell.TargetRadius,
-            range = spell.Range,
-            costs = costs,
-            type = spellType,
-            amountOfTargets = spell.AmountOfTargets ~= "" and tonumber(spell.AmountOfTargets) or nil,
-            hasVerbalComponent = hasVerbalComponent,
-            averageDamage = averageDamage,
-            averageHealing = averageHealing,
-            isWeaponOrUnarmedDamage = isWeaponOrUnarmedDamage,
-            isUnarmedDamage = checkForUnarmedDamage(spell),
-            triggersExtraAttack = extraAttackCheck(spell),
-            isDirectHeal = directHeal,
-            isBonusAction = costs.BonusActionPoint ~= nil and costs.ActionPoint == nil,
-            isReaction = costs.ReactionActionPoint ~= nil,
-            isSafeAoE = isSafeAoESpell(spellName),
-            applyStatusOnSuccess = checkForApplyStatus(spell, "SpellSuccess"),
-            applyStatus = checkForApplyStatus(spell, "SpellProperties"),
-            isConcentration = checkForConcentration(spell.SpellFlags),
-            isSelfOnly = hasCondition(spell.TargetConditions, "Self()"),
-            isCharacterOnly = hasCondition(spell.TargetConditions, "Character()"),
-            conditions = {
-                caster = parseRequirementString(spell.RequirementConditions),
-                target = parseRequirementString(spell.TargetConditions),
-            },
-            outOfCombatOnly = outOfCombatOnly,
-            isAutoPathfinding = isAutoPathfinding(spell),
-        }
-        return spellInfo
     end
-    return nil
+    local hasVerbalComponent = false
+    for _, flag in ipairs(spell.SpellFlags) do
+        if flag == "HasVerbalComponent" then
+            hasVerbalComponent = true
+        end
+    end
+    local isWeaponOrUnarmedDamage, damage = parseTooltipDamage(spell.TooltipDamageList)
+    local costs = parseSpellCosts(spell, "UseCosts")
+    local hitCosts = parseSpellCosts(spell, "HitCosts")
+    for hitCost, hitCostAmount in pairs(hitCosts) do
+        if hitCost == "LongRest" or hitCost == "ShortRest" then
+            costs[hitCost] = costs[hitCost] or hitCostAmount
+        else
+            -- Exclude weird edge cases, e.g. Projectile_EnsnaringStrike_4, Projectile_Smite_Banishing_7, etc.
+            if hitCostAmount and costs[hitCost] then
+                return nil
+            end
+            costs[hitCost] = hitCostAmount
+        end
+    end
+    local directHeal, healing = checkForDirectHeal(spell)
+    local spellInfo = {
+        level = spell.Level,
+        areaRadius = tonumber(spell.AreaRadius) or 0,
+        damageType = spell.DamageType,
+        isGapCloser = spell.SpellType == "Rush",
+        isSpell = spell.SpellSchool ~= "None",
+        isEvocation = spell.SpellSchool == "Evocation",
+        targetRadius = spell.TargetRadius,
+        range = spell.Range,
+        costs = costs,
+        amountOfTargets = spell.AmountOfTargets ~= "" and tonumber(spell.AmountOfTargets) or nil,
+        hasVerbalComponent = hasVerbalComponent,
+        damage = damage,
+        healing = healing,
+        isWeaponOrUnarmedDamage = isWeaponOrUnarmedDamage,
+        isUnarmedDamage = checkForUnarmedDamage(spell),
+        triggersExtraAttack = extraAttackCheck(spell),
+        isDirectHeal = directHeal,
+        isBonusAction = costs.BonusActionPoint ~= nil and costs.ActionPoint == nil,
+        isReaction = costs.ReactionActionPoint ~= nil,
+        isSafeAoE = isSafeAoESpell(spellName),
+        applyStatusOnSuccess = checkForApplyStatus(spell, "SpellSuccess"),
+        applyStatus = checkForApplyStatus(spell, "SpellProperties"),
+        isConcentration = checkForConcentration(spell.SpellFlags),
+        isSelfOnly = hasCondition(spell.TargetConditions, "Self()"),
+        isCharacterOnly = hasCondition(spell.TargetConditions, "Character()"),
+        conditions = {
+            caster = parseRequirementString(spell.RequirementConditions),
+            target = parseRequirementString(spell.TargetConditions),
+        },
+        outOfCombatOnly = outOfCombatOnly,
+        isAutoPathfinding = isAutoPathfinding(spell),
+    }
+    return spellInfo
 end
 
 local function deepEqual(a, b)
@@ -469,37 +465,112 @@ local function removeDuplicates(list)
     return unique
 end
 
-local function getAllSpellsOfType(spellType, hostLevel)
-    local allSpellsOfType = {}
-    for _, spellName in ipairs(Ext.Stats.GetStats("SpellData")) do
-        local spell = Ext.Stats.Get(spellName)
-        if isSpellOfType(spell, spellType) then
-            if spell.ContainerSpells and spell.ContainerSpells ~= "" then
-                local containerSpellNames = M.Utils.split(spell.ContainerSpells, ";")
-                for _, containerSpellName in ipairs(containerSpellNames) do
-                    allSpellsOfType[containerSpellName] = getSpellInfo(spellType, containerSpellName, hostLevel)
-                end
-            else
-                allSpellsOfType[spellName] = getSpellInfo(spellType, spellName, hostLevel)
-            end
-        end
-    end
-    return allSpellsOfType
-end
+local tickingWithSource = {}
 
 local function buildSpellTable()
-    local hostLevel = M.Osi.GetLevel(M.Osi.GetHostCharacter())
+    buildTagNameToUuid()
+    tickingWithSource = {}
     local spellTable = {}
     local spellTableByName = {}
-    buildTagNameToUuid()
+    local seen = {}
     for _, spellType in ipairs(Constants.ALL_SPELL_TYPES) do
-        spellTable[spellType] = getAllSpellsOfType(spellType, hostLevel)
-        for spellName, spell in pairs(spellTable[spellType]) do
-            spellTableByName[spellName] = spell
+        spellTable[spellType] = {}
+    end
+    local function addSpell(spellName, spell)
+        if seen[spellName] then
+            return
+        end
+        seen[spellName] = true
+        spell = spell or Ext.Stats.Get(spellName)
+        if not spell then
+            return
+        end
+        -- a spell can be its VerbalIntent type and also Damage if it deals any
+        local types = {}
+        if spellTable[spell.VerbalIntent] then
+            table.insert(types, spell.VerbalIntent)
+        end
+        if spell.VerbalIntent ~= "Damage" and isSpellOfType(spell, "Damage") then
+            table.insert(types, "Damage")
+        end
+        if not types[1] then
+            return
+        end
+        local info = getSpellInfo(spellName, spell)
+        if not info then
+            return
+        end
+        for _, spellType in ipairs(types) do
+            local entry = {}
+            for k, v in pairs(info) do
+                entry[k] = v
+            end
+            entry.type = spellType
+            spellTable[spellType][spellName] = entry
+        end
+        -- by name, go with what the game says the spell is for
+        spellTableByName[spellName] = spellTable[types[1]][spellName]
+    end
+    for _, spellName in ipairs(Ext.Stats.GetStats("SpellData")) do
+        local spell = Ext.Stats.Get(spellName)
+        if spell and spell.ContainerSpells and spell.ContainerSpells ~= "" then
+            for _, containerSpellName in ipairs(M.Utils.split(spell.ContainerSpells, ";")) do
+                addSpell(containerSpellName)
+            end
+        else
+            addSpell(spellName, spell)
         end
     end
     State.Session.SpellTable = spellTable
     State.Session.SpellTableByName = spellTableByName
+end
+
+local function getCasterVars(uuid)
+    local level = M.Osi.GetLevel(uuid) or 1
+    local vars = {
+        Level = level,
+        CantripDice = level >= 10 and 3 or (level >= 5 and 2 or 1),
+    }
+    local entity = Ext.Entity.Get(uuid)
+    local stats = entity and entity.Stats
+    if stats and stats.AbilityModifiers then
+        for ability, index in pairs(Constants.ABILITIES) do
+            vars[ability .. "Modifier"] = stats.AbilityModifiers[index] or 0
+        end
+        vars.ProficiencyBonus = stats.ProficiencyBonus
+        -- close enough, casters almost always have their casting stat highest
+        vars.SpellCastingAbilityModifier = math.max(vars.IntelligenceModifier, vars.WisdomModifier, vars.CharismaModifier)
+        vars.UnarmedMeleeAbilityModifier = math.max(vars.StrengthModifier, vars.DexterityModifier)
+    end
+    return vars
+end
+
+local function evalFormula(formula)
+    if type(formula) == "number" then
+        return formula
+    end
+    -- pcall since it's whatever the stat files had in them
+    local ok, result = pcall(formula.fn, formulaEnv)
+    if ok and type(result) == "number" then
+        return result
+    end
+    return formula.dice
+end
+
+local function getAverageDamage(spell, uuid)
+    casterVars = M.Spells.getCasterVars(uuid)
+    local total = 0
+    for _, formula in ipairs(spell.damage) do
+        total = total + evalFormula(formula)
+    end
+    return total
+end
+
+local function getAverageHealing(spell, uuid)
+    if spell.healing then
+        casterVars = M.Spells.getCasterVars(uuid)
+        return evalFormula(spell.healing)
+    end
 end
 
 -- Engine doesn't fire TurnStarted on enemies in RT mode, so any status whose tick-source is an enemy never ticks down.
@@ -513,15 +584,19 @@ local function tickStatusDurations()
             if statusManager and statusManager.Statuses then
                 for _, status in ipairs(statusManager.Statuses) do
                     if status.CurrentLifeTime and status.CurrentLifeTime > 0 then
-                        local stat = Ext.Stats.Get(status.StatusId)
-                        local hasTickingWithSource = false
-                        if stat and stat.StatusPropertyFlags then
-                            for _, flag in ipairs(stat.StatusPropertyFlags) do
-                                if flag == "TickingWithSource" then
-                                    hasTickingWithSource = true
-                                    break
+                        local hasTickingWithSource = tickingWithSource[status.StatusId]
+                        if hasTickingWithSource == nil then
+                            hasTickingWithSource = false
+                            local stat = Ext.Stats.Get(status.StatusId)
+                            if stat and stat.StatusPropertyFlags then
+                                for _, flag in ipairs(stat.StatusPropertyFlags) do
+                                    if flag == "TickingWithSource" then
+                                        hasTickingWithSource = true
+                                        break
+                                    end
                                 end
                             end
+                            tickingWithSource[status.StatusId] = hasTickingWithSource
                         end
                         -- Tick-source is the caster if TWS, otherwise the target.  Engine ticks iff the tick-source is a player.
                         local tickSourceIsPlayer
@@ -568,7 +643,7 @@ local function getAuras(entityUuid)
     local auras = {}
     if entityUuid then
         local entity = Ext.Entity.Get(entityUuid)
-        if entity.SpellBookPrepares and entity.SpellBookPrepares.PreparedSpells then
+        if entity and entity.SpellBookPrepares and entity.SpellBookPrepares.PreparedSpells then
             local preparedSpells = entity.SpellBookPrepares.PreparedSpells
             for _, preparedSpell in ipairs(preparedSpells) do
                 local spellName = preparedSpell.OriginatorPrototype
@@ -586,7 +661,7 @@ end
 local function getRageAbility(entityUuid)
     if entityUuid then
         local entity = Ext.Entity.Get(entityUuid)
-        if entity.SpellBookPrepares and entity.SpellBookPrepares.PreparedSpells then
+        if entity and entity.SpellBookPrepares and entity.SpellBookPrepares.PreparedSpells then
             local preparedSpells = entity.SpellBookPrepares.PreparedSpells
             for _, rageAbility in ipairs(Constants.RAGE_ABILITIES) do
                 for _, preparedSpell in ipairs(preparedSpells) do
@@ -616,4 +691,7 @@ return {
     getAuras = getAuras,
     getRageAbility = getRageAbility,
     getSpellByName = getSpellByName,
+    getCasterVars = getCasterVars,
+    getAverageDamage = getAverageDamage,
+    getAverageHealing = getAverageHealing,
 }
