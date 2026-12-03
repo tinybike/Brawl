@@ -142,21 +142,26 @@ local function applyPreparedSpells(uuid, snapshot)
             debugPrint("Skipping prepared spells from old loadout", uuid)
             return false
         end
-        if known[name] and not added[name] then
+        if known[name] then
+            -- the saved copy has the enum as a string, the live one as an enum, so compare both as strings
             local match = known[name][1]
             for _, id in ipairs(known[name]) do
-                if id.ProgressionSource == saved.ProgressionSource and id.SourceType == saved.SourceType then
+                if tostring(id.ProgressionSource) == tostring(saved.ProgressionSource) and tostring(id.SourceType) == tostring(saved.SourceType) then
                     match = id
                     break
                 end
             end
-            added[name] = true
-            table.insert(spells, {
-                OriginatorPrototype = name,
-                ProgressionSource = match.ProgressionSource,
-                Source = match.Source,
-                SourceType = match.SourceType,
-            })
+            -- the same spell can be prepared from two sources (paladin oath and class list), keep both
+            local key = name .. "|" .. tostring(match.ProgressionSource) .. "|" .. tostring(match.SourceType)
+            if not added[key] then
+                added[key] = true
+                table.insert(spells, {
+                    OriginatorPrototype = name,
+                    ProgressionSource = match.ProgressionSource,
+                    Source = match.Source,
+                    SourceType = match.SourceType,
+                })
+            end
         end
     end
     -- nothing we still know, leave whatever's prepared now alone
