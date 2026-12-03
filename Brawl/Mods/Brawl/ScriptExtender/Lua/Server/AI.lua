@@ -115,6 +115,18 @@ local function findTarget(brawler, bonusActionOnly, onSubmitted, onCompleted, on
     return onFailed("can't find target")
 end
 
+-- Total AI Control and Cheaters Spell Scroll hand a companion to the game's own AI with these
+local GAME_AI_STATUSES = {"TAC_COMBAT_CONTROL", "XEL_CSS_AUTOMATEPLAYER_ENABLED", "XEL_CSS_AUTOMATEFOLLOWER_ENABLED"}
+
+local function playedByGameAI(uuid)
+    for _, status in ipairs(GAME_AI_STATUSES) do
+        if M.Osi.HasActiveStatus(uuid, status) == 1 then
+            return true
+        end
+    end
+    return false
+end
+
 local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     onSubmitted = onSubmitted or Utils.noop
     onCompleted = onCompleted or Utils.noop
@@ -124,6 +136,9 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     end
     if State.Settings.DisableEnemyAI and M.Osi.IsPlayer(brawler.uuid) == 0 then
         return onFailed("enemy AI disabled")
+    end
+    if State.Settings.TurnBasedSwarmMode and M.Osi.IsPartyMember(brawler.uuid, 1) == 1 and playedByGameAI(brawler.uuid) then
+        return onFailed("the game's AI is playing this one")
     end
     -- NB: should this change depending on offensive/defensive tactics? should this be a setting to enable disable?
     --     should this generally be handled by the healing logic, instead of special-casing it here?
