@@ -333,7 +333,8 @@ end
 
 -- TODO make this a little smarter...
 local function repositionRelativeToTarget(brawlerUuid, targetUuid)
-    local archetype = Osi.GetActiveArchetype(brawlerUuid)
+    -- mapped, so AI mods with their own archetype names still count as melee
+    local archetype = State.getArchetype(brawlerUuid)
     local distanceToTarget = M.Osi.GetDistanceTo(brawlerUuid, targetUuid)
     if archetype == "melee" then
         if distanceToTarget > M.Utils.getMeleeWeaponRange(brawlerUuid) then

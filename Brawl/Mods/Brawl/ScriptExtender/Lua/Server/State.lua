@@ -156,16 +156,17 @@ local function getArchetype(uuid)
     if not Constants.ARCHETYPE_WEIGHTS[archetype] then
         if archetype == nil or archetype == "base" then
             archetype = "melee"
+        -- the combined ones first, "healer_melee" would match "healer" too
+        elseif archetype:find("healer_melee") ~= nil then
+            archetype = "healer_melee"
+        elseif archetype:find("melee_magic") ~= nil then
+            archetype = "melee_magic"
         elseif archetype:find("ranged") ~= nil then
             archetype = "ranged"
         elseif archetype:find("healer") ~= nil then
             archetype = "healer"
         elseif archetype:find("mage") ~= nil then
             archetype = "mage"
-        elseif archetype:find("melee_magic") ~= nil then
-            archetype = "melee_magic"
-        elseif archetype:find("healer_melee") ~= nil then
-            archetype = "healer_melee"
         else
             archetype = "melee"
         end
