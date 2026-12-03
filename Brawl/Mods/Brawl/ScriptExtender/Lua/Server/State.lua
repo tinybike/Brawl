@@ -378,9 +378,9 @@ local function capMovementDistance(entityUuid)
             movement.Amount = record.originalMaxAmount
             entity:Replicate("ActionResources")
             Session.MovementUpdating[entityUuid] = nil
-            records[entityUuid] = nil
-            saveRecords("MovementDistances")
         end
+        records[entityUuid] = nil
+        saveRecords("MovementDistances")
     end
 end
 
@@ -471,6 +471,26 @@ local function onPartyMemberHealthChanged(entity, _, _)
             saveRecords("ModifiedHitpoints")
         end
         modifyHitpoints(uuid)
+    end
+end
+
+-- older versions left NPCs uncapped after their fight, put back the ones that are around and not fighting
+local function capIdleNpcs()
+    local uuids = {}
+    for uuid, _ in pairs(movementRecords()) do
+        if Ext.Entity.Get(uuid) and M.Osi.IsPartyMember(uuid, 1) == 0 and M.Osi.IsInCombat(uuid) == 0 then
+            table.insert(uuids, uuid)
+        end
+    end
+    for _, uuid in ipairs(uuids) do
+        capMovementDistance(uuid)
+    end
+end
+
+local function stopMovementListener(uuid)
+    if Session.MovementResourceListeners[uuid] then
+        Ext.Entity.Unsubscribe(Session.MovementResourceListeners[uuid])
+        Session.MovementResourceListeners[uuid] = nil
     end
 end
 
@@ -624,6 +644,8 @@ return {
     setupPartyMembersHitpoints = setupPartyMembersHitpoints,
     revertAllModifiedHitpoints = revertAllModifiedHitpoints,
     capMovementDistance = capMovementDistance,
+    stopMovementListener = stopMovementListener,
+    capIdleNpcs = capIdleNpcs,
     uncapMovementDistance = uncapMovementDistance,
     uncapMovementDistances = uncapMovementDistances,
     recapMovementDistances = recapMovementDistances,

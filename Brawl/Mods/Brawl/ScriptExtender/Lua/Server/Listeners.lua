@@ -43,6 +43,7 @@ local function onStarted(level)
     end
     TurnOrder.sweepHelpers()
     Roster.initBrawlers(level)
+    State.capIdleNpcs()
     dispatch("onStarted")
     Leaderboard.initialize()
     Commands.removeLeftoverMarkers()

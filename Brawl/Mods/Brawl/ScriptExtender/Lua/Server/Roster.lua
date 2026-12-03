@@ -146,6 +146,9 @@ local function removeBrawler(level, entityUuid)
         Commands.clearMarksOn(entityUuid)
         if M.Osi.IsPartyMember(entityUuid, 1) == 0 then
             State.revertHitpoints(entityUuid)
+            -- NPCs only get uncapped movement while they're fighting, otherwise it stays in the save
+            State.stopMovementListener(entityUuid)
+            State.capMovementDistance(entityUuid)
         else
             State.Session.PlayerCurrentTarget[entityUuid] = nil
             Commands.clearMarkedTarget(entityUuid)
