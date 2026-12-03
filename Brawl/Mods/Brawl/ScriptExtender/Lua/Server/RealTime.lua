@@ -338,7 +338,7 @@ local function onCombatRoundStarted(combatGuid, round)
     Ext.ServerNet.BroadcastMessage("CombatRoundStarted", "")
     if not M.Utils.isToT() then
         if not State.Session.CombatHelper then
-            print("No combat helper found, what happened?")
+            debugPrint("No combat helper yet this round")
             -- TurnOrder.spawnCombatHelper(combatGuid)
         end
         for faction, enemyUuid in pairs(Utils.getEnemyFactions()) do
