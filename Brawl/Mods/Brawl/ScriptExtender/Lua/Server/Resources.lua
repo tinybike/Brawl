@@ -199,12 +199,26 @@ local function isSpellOnCooldown(uuid, spellName)
     end
     if entity.SpellBookCooldowns and entity.SpellBookCooldowns.Cooldowns then
         for _, cooldown in ipairs(entity.SpellBookCooldowns.Cooldowns) do
-            if cooldown.SpellId.OriginatorPrototype ~= cooldown.SpellId.Prototype then
-                print(M.Utils.getDisplayName(uuid), "OriginatorPrototype and Prototype don't match, what is this?")
-                _D(cooldown)
-            end
             if cooldown.SpellId and cooldown.SpellId.OriginatorPrototype == spellName then
                 debugPrint(M.Utils.getDisplayName(uuid), "spell on cooldown", spellName, uuid)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- NPCs get charged the lowest free slot at or above the spell level (see deductCastedSpell). Players cast through
+-- the game and it charges them itself, so they keep the exact level check.
+local function hasSpellSlot(uuid, costType, level)
+    if M.Osi.IsPlayer(uuid) == 1 then
+        return (M.Osi.GetActionResourceValuePersonal(uuid, costType, level) or 0) >= 1
+    end
+    local entity = Ext.Entity.Get(uuid)
+    local spellSlots = entity and entity.ActionResources and entity.ActionResources.Resources and entity.ActionResources.Resources[Constants.ACTION_RESOURCES[costType]]
+    if spellSlots then
+        for _, spellSlot in ipairs(spellSlots) do
+            if spellSlot.Level >= level and spellSlot.Amount >= 1 then
                 return true
             end
         end
@@ -238,10 +252,9 @@ local function hasEnoughToCastSpell(casterUuid, spellName, variant, upcastLevel)
                 return false
             end
         elseif costType == "SpellSlot" or costType == "WarlockSpellSlot" then
-            local spellLevel = upcastLevel == nil and costValue or upcastLevel
-            local availableResourceValue = M.Osi.GetActionResourceValuePersonal(casterUuid, costType, spellLevel)
-            if availableResourceValue < 1 then
-                debugPrint(costType, "Needs 1 level", spellLevel, "slot to cast", spellName, ";", availableResourceValue, "slots available")
+            local spellLevel = upcastLevel or costValue
+            if not hasSpellSlot(casterUuid, costType, spellLevel) then
+                debugPrint(costType, "No level", spellLevel, "slot to cast", spellName)
                 return false
             end
         else
