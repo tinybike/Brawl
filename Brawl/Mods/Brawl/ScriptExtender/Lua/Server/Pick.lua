@@ -204,6 +204,10 @@ local function isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isS
     if spell.isSelfOnly and uuid ~= targetUuid then
         return false
     end
+    -- cheat spells from other mods sit above 9, nothing real does
+    if spell.level > 9 then
+        return false
+    end
     if not State.Settings.HogwildMode then
         -- Make sure we're not exceeding the user's specified AI max spell level
         if spell.level > State.Settings.CompanionAIMaxSpellLevel then
@@ -241,6 +245,9 @@ local function isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilen
     end
     -- would just fail to cast on anyone else
     if spell.isSelfOnly and uuid ~= targetUuid then
+        return false
+    end
+    if spell.level > 9 then
         return false
     end
     if isSilenced and spell.hasVerbalComponent then
