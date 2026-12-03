@@ -143,16 +143,16 @@ local function getNearby(source, radius)
     local nearby = {}
     if entity and entity.Transform then
         local sourcePosition = entity.Transform.Transform.Translate
-        local sqrt = math.sqrt
-        local entities = Ext.Entity.GetAllEntitiesWithComponent("Uuid")
+        local radiusSquared = radius*radius
+        -- characters only, the Uuid query also walks every item in the level
+        local entities = Ext.Entity.GetAllEntitiesWithComponent("ServerCharacter")
         for _, e in ipairs(entities) do
             if e and e.Transform and e.Transform.Transform then
                 local position = e.Transform.Transform.Translate
                 local dx = sourcePosition[1] - position[1]
                 local dy = sourcePosition[2] - position[2]
                 local dz = sourcePosition[3] - position[3]
-                local distance = sqrt(dx*dx + dy*dy + dz*dz)
-                if distance <= radius and e.IsCharacter and e.Uuid then
+                if dx*dx + dy*dy + dz*dz <= radiusSquared and e.Uuid then
                     local uuid = e.Uuid.EntityUuid
                     if uuid and M.Utils.isAliveAndCanFight(uuid) then
                         nearby[#nearby + 1] = uuid
@@ -756,6 +756,9 @@ local function getSpellNameBySlot(uuid, slot)
     -- NB: is this always index 6?
     if entity and entity.HotbarContainer and entity.HotbarContainer.Containers and entity.HotbarContainer.Containers.DefaultBarContainer then
         local customBar = entity.HotbarContainer.Containers.DefaultBarContainer[6]
+        if not customBar then
+            return nil
+        end
         for _, element in ipairs(customBar.Elements) do
             if element.Slot == slot then
                 if element.SpellId then

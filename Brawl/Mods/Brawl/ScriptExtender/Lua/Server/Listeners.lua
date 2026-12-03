@@ -3,6 +3,14 @@ ECSPrinter = require("Server/ECSPrinter.lua")
 local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 
+-- Most events just get passed on to whichever mode is active, if it has a handler for them
+local function dispatch(name, ...)
+    local listeners = State.Settings.TurnBasedSwarmMode and Swarm.Listeners or RT.Listeners
+    if listeners[name] then
+        return listeners[name](...)
+    end
+end
+
 local function cleanupAll()
     RT.Timers.stopAllPulseActionTimers()
     Movement.removeAllDashSpeedBoosts()
@@ -21,6 +29,7 @@ end
 local function onStarted(level)
     debugPrint("onStarted")
     M.memoizeAll()
+    State.reloadRecords()
     Spells.resetSpellData()
     Spells.buildSpellTable()
     State.setMaxPartySize()
@@ -28,13 +37,16 @@ local function onStarted(level)
     State.setIsControllingDirectly()
     Movement.setMovementSpeedThresholds()
     State.setupPartyMembersHitpoints()
-    Roster.initBrawlers(level)
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onStarted()
-    else
-        RT.Listeners.onStarted()
+    -- older versions could leave dash/haste speed baked into the party's templates
+    for uuid, _ in pairs(State.Session.Players or {}) do
+        Movement.updateSpeedBoost(uuid)
     end
+    TurnOrder.sweepHelpers()
+    Roster.initBrawlers(level)
+    dispatch("onStarted")
     Leaderboard.initialize()
+    Commands.removeLeftoverMarkers()
+    Quests.resumeHalsinPortalEvent()
     debugDump(State.Session.Players)
     Ext.ServerNet.BroadcastMessage("Started", level)
 end
@@ -114,11 +126,8 @@ local function onCombatEnded(combatGuid)
     TurnOrder.clearAllNaturalInitiative()
     Encounters.Tracking.pruneDead()
     Movement.removeAllDashSpeedBoosts()
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onCombatEnded()
-    else
-        RT.Listeners.onCombatEnded(combatGuid)
-    end
+    Commands.clearMarksOutOfCombat()
+    dispatch("onCombatEnded", combatGuid)
 end
 
 local function onEnteredCombat(entityGuid, combatGuid)
@@ -136,11 +145,7 @@ local function onEnteredCombat(entityGuid, combatGuid)
         -- Replace existing brawler entries so actionInterval is refreshed from the
         -- now-rolled InitiativeRoll (entries added pre-combat got the default).
         Roster.addBrawler(uuid, true)
-        if State.Settings.TurnBasedSwarmMode then
-            Swarm.Listeners.onEnteredCombat(uuid)
-        else
-            RT.Listeners.onEnteredCombat(uuid)
-        end
+        dispatch("onEnteredCombat", uuid)
     end
 end
 
@@ -167,16 +172,12 @@ local function onTurnStarted(entityGuid)
     debugPrint(string.format("TurnStarted target=%s isPlayer=%s",
         M.Utils.getDisplayName(turnUuid) or tostring(entityGuid),
         tostring(turnUuid and State.Session.Players[turnUuid] ~= nil)))
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onTurnStarted(M.Osi.GetUUID(entityGuid))
-    end
+    dispatch("onTurnStarted", turnUuid)
 end
 
 local function onTurnEnded(entityGuid)
     debugPrint("TurnEnded", entityGuid)
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onTurnEnded(M.Osi.GetUUID(entityGuid))
-    end
+    dispatch("onTurnEnded", M.Osi.GetUUID(entityGuid))
 end
 
 local function onDied(entityGuid)
@@ -185,19 +186,14 @@ local function onDied(entityGuid)
     -- Drop the cached natural init so a rezzed unit's fresh roll is captured by the next equalize/bumpNpc.
     if entityUuid then
         TurnOrder.clearNaturalInitiativeFor(entityUuid)
+        Commands.clearMarksOn(entityUuid)
     end
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onDied(entityUuid)
-    else
-        RT.Listeners.onDied(entityUuid)
-    end
+    dispatch("onDied", entityUuid)
 end
 
 local function onResurrected(entityGuid)
     debugPrint("Resurrected", entityGuid)
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onResurrected(M.Osi.GetUUID(entityGuid))
-    end
+    dispatch("onResurrected", M.Osi.GetUUID(entityGuid))
 end
 
 -- NB: entity.ClientControl does NOT get reliably updated immediately when this fires
@@ -252,8 +248,10 @@ local function onGainedControl(targetGuid)
                     break
                 end
             end
-            if MCM then
-                MCM.Set("active_character_archetype", isValidArchetype and archetype or "")
+            -- MCM.Set writes the settings file, so skip it when nothing changed
+            local value = isValidArchetype and archetype or ""
+            if MCM and MCM.Get("active_character_archetype") ~= value then
+                MCM.Set("active_character_archetype", value)
             end
         end
         if State.Session.Players[targetUuid] then
@@ -318,15 +316,11 @@ local function onClientControlDestroyed(entity)
 end
 
 local function onEnteredForceTurnBased(entityGuid)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onEnteredForceTurnBased(M.Osi.GetUUID(entityGuid))
-    end
+    dispatch("onEnteredForceTurnBased", M.Osi.GetUUID(entityGuid))
 end
 
 local function onLeftForceTurnBased(entityGuid)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onLeftForceTurnBased(M.Osi.GetUUID(entityGuid))
-    end
+    dispatch("onLeftForceTurnBased", M.Osi.GetUUID(entityGuid))
 end
 
 local function onCharacterJoinedParty(character)
@@ -492,26 +486,22 @@ local function onKilledBy(defenderGuid, attackOwner, attackerGuid, storyActionID
 end
 
 local function onSpellSyncTargeting(cast, _, _)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onSpellSyncTargeting(cast.SpellCastState)
-    end
+    dispatch("onSpellSyncTargeting", cast.SpellCastState)
 end
 
 local function onDestroySpellSyncTargeting(cast, _, _)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onDestroySpellSyncTargeting(cast.SpellCastState)
-    end
+    dispatch("onDestroySpellSyncTargeting", cast.SpellCastState)
 end
 
 local function onSpellCastStateCreated(cast, _, _)
-    if not State.Settings.TurnBasedSwarmMode and cast and cast.SpellCastState then
-        RT.Listeners.onSpellCastStateCreated(cast.SpellCastState)
+    if cast and cast.SpellCastState then
+        dispatch("onSpellCastStateCreated", cast.SpellCastState)
     end
 end
 
 local function onSpellCastStateDestroyed(cast, _, _)
-    if not State.Settings.TurnBasedSwarmMode and cast and cast.SpellCastState then
-        RT.Listeners.onSpellCastStateDestroyed(cast.SpellCastState)
+    if cast and cast.SpellCastState then
+        dispatch("onSpellCastStateDestroyed", cast.SpellCastState)
     end
 end
 
@@ -651,29 +641,24 @@ local function onCastSpellFailed(casterGuid, spellName, spellType, spellElement,
     debugPrint(M.Utils.getDisplayName(M.Osi.GetUUID(casterGuid)), "CastSpellFailed", casterGuid, spellName, spellType, spellElement, storyActionID)
 end
 
+-- IsInDialog gets set here too so swarm mode has it (wilderness encounters check it)
 local function onDialogStarted(...)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onDialogStarted()
-    end
+    State.Session.IsInDialog = true
+    dispatch("onDialogStarted")
 end
 
 local function onDialogEnded(...)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onDialogEnded()
-    end
+    State.Session.IsInDialog = false
+    dispatch("onDialogEnded")
 end
 
 -- NB: get rid of this??
 local function onStatusApplied(targetGuid, statusId, causeeGuid, storyActionId)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onStatusApplied(targetGuid, statusId)
-    end
+    dispatch("onStatusApplied", targetGuid, statusId)
 end
 
 local function onStatusRemoved(targetGuid, statusId, causeeGuid, storyActionId)
-    if not State.Settings.TurnBasedSwarmMode then
-        RT.Listeners.onStatusRemoved(targetGuid, statusId)
-    end
+    dispatch("onStatusRemoved", targetGuid, statusId)
 end
 
 local function onDifficultyChanged(difficulty)
@@ -683,12 +668,7 @@ end
 
 local function onTeleportedToCamp(character)
     debugPrint("TeleportedToCamp", character)
-    local uuid = M.Osi.GetUUID(character)
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onTeleportedToCamp(uuid)
-    else
-        RT.Listeners.onTeleportedToCamp(uuid)
-    end
+    dispatch("onTeleportedToCamp", M.Osi.GetUUID(character))
 end
 
 local function onLevelUnloading(level)
@@ -698,18 +678,7 @@ end
 
 local function onFlagSet(flag, speaker, dialogInstance)
     debugPrint("FlagSet", flag, speaker, dialogInstance)
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onFlagSet(flag)
-    else
-        RT.Listeners.onFlagSet(flag)
-    end
-end
-
-local function onLeveledUp(character)
-    debugPrint("LeveledUp", character)
-    if character ~= nil and M.Osi.IsPartyMember(character, 1) == 1 then
-        Spells.buildSpellTable()
-    end
+    dispatch("onFlagSet", flag)
 end
 
 local function onEntityEvent(characterGuid, eventUuid)
@@ -721,17 +690,11 @@ end
 
 local function onReactionInterruptActionNeeded(characterGuid)
     debugPrint("ReactionInterruptActionNeeded", characterGuid)
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onReactionInterruptActionNeeded(M.Osi.GetUUID(characterGuid))
-    else
-        RT.Listeners.onReactionInterruptActionNeeded(M.Osi.GetUUID(characterGuid))
-    end
+    dispatch("onReactionInterruptActionNeeded", M.Osi.GetUUID(characterGuid))
 end
 
 local function onServerInterruptUsed(entity, label, component)
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onServerInterruptUsed(entity, label, component)
-    end
+    dispatch("onServerInterruptUsed", entity, label, component)
 end
 
 -- Engine-side reaction-interrupt loop circuit-breaker.  When an actor is mid-cast (we submitted a spell, the engine never fired the completion event)
@@ -768,229 +731,100 @@ local function onReactionInterruptUsed(characterGuid, reactionInterruptPrototype
             return
         end
     end
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onReactionInterruptUsed(uuid, isAutoTriggered)
-    else
-        RT.Listeners.onReactionInterruptUsed(uuid, isAutoTriggered)
-    end
+    dispatch("onReactionInterruptUsed", uuid, isAutoTriggered)
 end
 
 local function onServerInterruptDecision()
-    if State.Settings.TurnBasedSwarmMode then
-        Swarm.Listeners.onServerInterruptDecision()
-    else
-        RT.Listeners.onServerInterruptDecision()
-    end
+    dispatch("onServerInterruptDecision")
 end
 
 local function stopListeners()
     cleanupAll()
+    Quests.stopHalsinPortalEvent()
     local listeners = State.Session.Listeners
     for _, listener in pairs(listeners) do
         listener.stop(listener.handle)
     end
 end
 
+local osirisEvents = {
+    {"LevelGameplayStarted", 2, onLevelGameplayStarted},
+    {"CombatStarted", 1, onCombatStarted},
+    {"CombatEnded", 1, onCombatEnded},
+    {"CombatRoundStarted", 2, onCombatRoundStarted},
+    {"EnteredCombat", 2, onEnteredCombat},
+    {"LeftCombat", 2, onLeftCombat},
+    {"TurnStarted", 1, onTurnStarted},
+    {"TurnEnded", 1, onTurnEnded},
+    {"Died", 1, onDied},
+    {"Resurrected", 1, onResurrected},
+    {"GainedControl", 1, onGainedControl},
+    {"LeftForceTurnBased", 1, onLeftForceTurnBased},
+    {"EnteredForceTurnBased", 1, onEnteredForceTurnBased},
+    {"CharacterJoinedParty", 1, onCharacterJoinedParty},
+    {"CharacterLeftParty", 1, onCharacterLeftParty},
+    {"RollResult", 6, onRollResult},
+    {"DownedChanged", 2, onDownedChanged},
+    {"KilledBy", 4, onKilledBy},
+    {"AttackedBy", 7, onAttackedBy},
+    {"UsingSpellOnTarget", 6, onUsingSpellOnTarget},
+    {"UsingSpellOnZoneWithTarget", 6, onUsingSpellOnZoneWithTarget},
+    {"UsingSpell", 5, onUsingSpell},
+    {"CastedSpell", 5, onCastedSpell},
+    -- {"CastSpellFailed", 5, onCastSpellFailed},
+    {"DialogStarted", 2, onDialogStarted, "before"},
+    {"DialogEnded", 2, onDialogEnded},
+    {"StatusApplied", 4, onStatusApplied},
+    {"StatusRemoved", 4, onStatusRemoved},
+    {"DifficultyChanged", 1, onDifficultyChanged},
+    {"TeleportedToCamp", 1, onTeleportedToCamp},
+    {"LevelUnloading", 1, onLevelUnloading},
+    {"FlagSet", 3, onFlagSet},
+    {"EntityEvent", 2, onEntityEvent},
+    {"ReactionInterruptActionNeeded", 1, onReactionInterruptActionNeeded},
+    {"ReactionInterruptUsed", 3, onReactionInterruptUsed},
+}
+
+-- {listener name, Ext.Entity function, component, handler}
+local entityEvents = {
+    {"ServerStatusApplyEvent", "OnCreateDeferred", "ServerStatusApplyEvent", onServerStatusApplyEvent},
+    {"ServerInterruptUsed", "OnCreateDeferred", "ServerInterruptUsed", onServerInterruptUsed},
+    {"UserReservedFor", "Subscribe", "UserReservedFor", onUserReservedFor},
+    {"SpellSyncTargeting", "OnCreateDeferred", "SpellSyncTargeting", onSpellSyncTargeting},
+    {"DestroySpellSyncTargeting", "OnDestroy", "SpellSyncTargeting", onDestroySpellSyncTargeting},
+    {"SpellCastStateCreated", "OnCreateDeferred", "SpellCastState", onSpellCastStateCreated},
+    {"SpellCastStateDestroyed", "OnDestroy", "SpellCastState", onSpellCastStateDestroyed},
+    {"SpellCastFinishedEvent", "OnCreateDeferred", "SpellCastFinishedEvent", onSpellCastFinishedEvent},
+    {"ClientControlCreated", "OnCreateDeferred", "ClientControl", onClientControlCreated},
+    {"ClientControlDestroyed", "OnDestroy", "ClientControl", onClientControlDestroyed},
+    {"ServerInterruptDecision", "OnSystemUpdate", "ServerInterruptDecision", onServerInterruptDecision},
+}
+
 local function startListeners()
     debugPrint("Starting listeners...")
-    State.Session.Listeners.Tick = {}
-    State.Session.Listeners.Tick.handle = Ext.Events.Tick:Subscribe(M.clear)
-    State.Session.Listeners.Tick.stop = function ()
-        Ext.Events.Tick:Unsubscribe(State.Session.Listeners.Tick.handle)
+    local listeners = State.Session.Listeners
+    listeners.Tick = {
+        handle = Ext.Events.Tick:Subscribe(M.clear),
+        stop = function (handle) Ext.Events.Tick:Unsubscribe(handle) end,
+    }
+    listeners.ResetCompleted = {
+        handle = Ext.Events.ResetCompleted:Subscribe(onResetCompleted),
+        stop = function (handle) Ext.Events.ResetCompleted:Unsubscribe(handle) end,
+    }
+    for _, event in ipairs(osirisEvents) do
+        local name, arity, handler, timing = event[1], event[2], event[3], event[4]
+        listeners[name] = {
+            handle = Ext.Osiris.RegisterListener(name, arity, timing or "after", handler),
+            stop = Ext.Osiris.UnregisterListener,
+        }
     end
-    State.Session.Listeners.ResetCompleted = {}
-    State.Session.Listeners.ResetCompleted.handle = Ext.Events.ResetCompleted:Subscribe(onResetCompleted)
-    State.Session.Listeners.ResetCompleted.stop = function ()
-        Ext.Events.ResetCompleted:Unsubscribe(State.Session.Listeners.ResetCompleted.handle)
+    for _, event in ipairs(entityEvents) do
+        local name, register, component, handler = event[1], event[2], event[3], event[4]
+        listeners[name] = {
+            handle = Ext.Entity[register](component, handler),
+            stop = Ext.Entity.Unsubscribe,
+        }
     end
-    State.Session.Listeners.ServerStatusApplyEvent = {
-        handle = Ext.Entity.OnCreateDeferred("ServerStatusApplyEvent", onServerStatusApplyEvent),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.ServerInterruptUsed = {
-        handle = Ext.Entity.OnCreateDeferred("ServerInterruptUsed", onServerInterruptUsed),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.UserReservedFor = {
-        handle = Ext.Entity.Subscribe("UserReservedFor", onUserReservedFor),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.LevelGameplayStarted = {
-        handle = Ext.Osiris.RegisterListener("LevelGameplayStarted", 2, "after", onLevelGameplayStarted),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.CombatStarted = {
-        handle = Ext.Osiris.RegisterListener("CombatStarted", 1, "after", onCombatStarted),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.CombatEnded = {
-        handle = Ext.Osiris.RegisterListener("CombatEnded", 1, "after", onCombatEnded),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.CombatRoundStarted = {
-        handle = Ext.Osiris.RegisterListener("CombatRoundStarted", 2, "after", onCombatRoundStarted),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.EnteredCombat = {
-        handle = Ext.Osiris.RegisterListener("EnteredCombat", 2, "after", onEnteredCombat),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.LeftCombat = {
-        handle = Ext.Osiris.RegisterListener("LeftCombat", 2, "after", onLeftCombat),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.TurnStarted = {
-        handle = Ext.Osiris.RegisterListener("TurnStarted", 1, "after", onTurnStarted),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.TurnEnded = {
-        handle = Ext.Osiris.RegisterListener("TurnEnded", 1, "after", onTurnEnded),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.Died = {
-        handle = Ext.Osiris.RegisterListener("Died", 1, "after", onDied),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.Resurrected = {
-        handle = Ext.Osiris.RegisterListener("Resurrected", 1, "after", onResurrected),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.GainedControl = {
-        handle = Ext.Osiris.RegisterListener("GainedControl", 1, "after", onGainedControl),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.LeftForceTurnBased = {
-        handle = Ext.Osiris.RegisterListener("LeftForceTurnBased", 1, "after", onLeftForceTurnBased),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.EnteredForceTurnBased = {
-        handle = Ext.Osiris.RegisterListener("EnteredForceTurnBased", 1, "after", onEnteredForceTurnBased),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.CharacterJoinedParty = {
-        handle = Ext.Osiris.RegisterListener("CharacterJoinedParty", 1, "after", onCharacterJoinedParty),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.CharacterLeftParty = {
-        handle = Ext.Osiris.RegisterListener("CharacterLeftParty", 1, "after", onCharacterLeftParty),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.RollResult = {
-        handle = Ext.Osiris.RegisterListener("RollResult", 6, "after", onRollResult),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.DownedChanged = {
-        handle = Ext.Osiris.RegisterListener("DownedChanged", 2, "after", onDownedChanged),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.KilledBy = {
-        handle = Ext.Osiris.RegisterListener("KilledBy", 4, "after", onKilledBy),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.AttackedBy = {
-        handle = Ext.Osiris.RegisterListener("AttackedBy", 7, "after", onAttackedBy),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.SpellSyncTargeting = {
-        handle = Ext.Entity.OnCreateDeferred("SpellSyncTargeting", onSpellSyncTargeting),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.DestroySpellSyncTargeting = {
-        handle = Ext.Entity.OnDestroy("SpellSyncTargeting", onDestroySpellSyncTargeting),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.SpellCastStateCreated = {
-        handle = Ext.Entity.OnCreateDeferred("SpellCastState", onSpellCastStateCreated),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.SpellCastStateDestroyed = {
-        handle = Ext.Entity.OnDestroy("SpellCastState", onSpellCastStateDestroyed),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.UsingSpellOnTarget = {
-        handle = Ext.Osiris.RegisterListener("UsingSpellOnTarget", 6, "after", onUsingSpellOnTarget),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.UsingSpellOnZoneWithTarget = {
-        handle = Ext.Osiris.RegisterListener("UsingSpellOnZoneWithTarget", 6, "after", onUsingSpellOnZoneWithTarget),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.UsingSpell = {
-        handle = Ext.Osiris.RegisterListener("UsingSpell", 5, "after", onUsingSpell),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.CastedSpell = {
-        handle = Ext.Osiris.RegisterListener("CastedSpell", 5, "after", onCastedSpell),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    -- State.Session.Listeners.CastSpellFailed = {
-    --     handle = Ext.Osiris.RegisterListener("CastSpellFailed", 5, "after", onCastSpellFailed),
-    --     stop = Ext.Osiris.UnregisterListener,
-    -- }
-    State.Session.Listeners.SpellCastFinishedEvent = {
-        handle = Ext.Entity.OnCreateDeferred("SpellCastFinishedEvent", onSpellCastFinishedEvent),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.ClientControlCreated = {
-        handle = Ext.Entity.OnCreateDeferred("ClientControl", onClientControlCreated),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.ClientControlDestroyed = {
-        handle = Ext.Entity.OnDestroy("ClientControl", onClientControlDestroyed),
-        stop = Ext.Entity.Unsubscribe,
-    }
-    State.Session.Listeners.DialogStarted = {
-        handle = Ext.Osiris.RegisterListener("DialogStarted", 2, "before", onDialogStarted),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.DialogEnded = {
-        handle = Ext.Osiris.RegisterListener("DialogEnded", 2, "after", onDialogEnded),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.StatusApplied = {
-        handle = Ext.Osiris.RegisterListener("StatusApplied", 4, "after", onStatusApplied),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.StatusRemoved = {
-        handle = Ext.Osiris.RegisterListener("StatusRemoved", 4, "after", onStatusRemoved),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.DifficultyChanged = {
-        handle = Ext.Osiris.RegisterListener("DifficultyChanged", 1, "after", onDifficultyChanged),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.TeleportedToCamp = {
-        handle = Ext.Osiris.RegisterListener("TeleportedToCamp", 1, "after", onTeleportedToCamp),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.LevelUnloading = {
-        handle = Ext.Osiris.RegisterListener("LevelUnloading", 1, "after", onLevelUnloading),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.FlagSet = {
-        handle = Ext.Osiris.RegisterListener("FlagSet", 3, "after", onFlagSet),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.LeveledUp = {
-        handle = Ext.Osiris.RegisterListener("LeveledUp", 1, "after", onLeveledUp),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.EntityEvent = {
-        handle = Ext.Osiris.RegisterListener("EntityEvent", 2, "after", onEntityEvent),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.ReactionInterruptActionNeeded = {
-        handle = Ext.Osiris.RegisterListener("ReactionInterruptActionNeeded", 1, "after", onReactionInterruptActionNeeded),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.ReactionInterruptUsed = {
-        handle = Ext.Osiris.RegisterListener("ReactionInterruptUsed", 3, "after", onReactionInterruptUsed),
-        stop = Ext.Osiris.UnregisterListener,
-    }
-    State.Session.Listeners.ServerInterruptDecision = {
-        handle = Ext.Entity.OnSystemUpdate("ServerInterruptDecision", onServerInterruptDecision),
-        stop = Ext.Entity.Unsubscribe,
-    }
 end
 
 local function onMCMSettingSaved(payload)

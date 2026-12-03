@@ -43,11 +43,20 @@ local function hagTeahouseEvent()
     end)
 end
 
+-- Listener handles for the Last Light ritual, nil when it isn't being tracked
+local halsinPortalListeners = nil
+
+local function stopHalsinPortalEvent()
+    if halsinPortalListeners then
+        Ext.Osiris.UnregisterListener(halsinPortalListeners.combatRoundStarted)
+        Ext.Osiris.UnregisterListener(halsinPortalListeners.enteredCombat)
+        halsinPortalListeners = nil
+    end
+end
+
 local function halsinPortalEvent()
-    local combatRoundStartedListener, enteredCombatListener
-    local function stopListeners()
-        Ext.Osiris.UnregisterListener(combatRoundStartedListener)
-        Ext.Osiris.UnregisterListener(enteredCombatListener)
+    if halsinPortalListeners then
+        return
     end
     local function targetHalsinPortal(brawler)
         if brawler then
@@ -68,11 +77,11 @@ local function halsinPortalEvent()
     end
     local function onCombatRoundStarted(_, round)
         if not Osi.QRY_HAV_IsRitualActive() then
-            return stopListeners()
+            return stopHalsinPortalEvent()
         end
         if State.Settings.TurnBasedSwarmMode then
             if round > Constants.LAKESIDE_RITUAL_COUNTDOWN_TURNS then
-                return stopListeners()
+                return stopHalsinPortalEvent()
             end
             return checkTargetHalsinPortal()
         end
@@ -80,7 +89,7 @@ local function halsinPortalEvent()
             if Osi.GetHitpoints(Constants.HALSIN_PORTAL_UUID) ~= nil then
                 Osi.PROC_HAV_LiftingTheCurse_CheckRound(0)
             end
-            return stopListeners()
+            return stopHalsinPortalEvent()
         end
         Osi.PROC_HAV_LiftingTheCurse_SpawnWave(round)
         Osi.PROC_HAV_LiftingTheCurse_DeclareRound(round)
@@ -88,19 +97,30 @@ local function halsinPortalEvent()
     end
     local function onEnteredCombat(entityGuid, _)
         if not Osi.QRY_HAV_IsRitualActive() then
-            return stopListeners()
+            return stopHalsinPortalEvent()
         end
         local uuid = M.Osi.GetUUID(entityGuid)
         if uuid and M.Utils.isPugnacious(uuid) then
             targetHalsinPortal(M.Roster.getBrawlerByUuid(uuid))
         end
     end
-    combatRoundStartedListener = Ext.Osiris.RegisterListener("CombatRoundStarted", 2, "after", onCombatRoundStarted)
-    enteredCombatListener = Ext.Osiris.RegisterListener("EnteredCombat", 2, "after", onEnteredCombat)
+    halsinPortalListeners = {
+        combatRoundStarted = Ext.Osiris.RegisterListener("CombatRoundStarted", 2, "after", onCombatRoundStarted),
+        enteredCombat = Ext.Osiris.RegisterListener("EnteredCombat", 2, "after", onEnteredCombat),
+    }
+end
+
+-- The flag that starts the ritual only fires once, so a reload mid-ritual has to pick it back up here
+local function resumeHalsinPortalEvent()
+    if Osi.QRY_HAV_IsRitualActive() then
+        halsinPortalEvent()
+    end
 end
 
 return {
     nautiloidTransponderEvent = nautiloidTransponderEvent,
     hagTeahouseEvent = hagTeahouseEvent,
     halsinPortalEvent = halsinPortalEvent,
+    resumeHalsinPortalEvent = resumeHalsinPortalEvent,
+    stopHalsinPortalEvent = stopHalsinPortalEvent,
 }
