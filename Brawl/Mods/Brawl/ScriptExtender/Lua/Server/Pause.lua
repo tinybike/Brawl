@@ -5,7 +5,6 @@ local debugDump = Utils.debugDump
 local truePaused = {}
 local noJoinCombat = {}
 local prepareEndListener
-local ftbFieldOk
 
 local function isLocked(entity)
     debugPrint(entity.TurnBased.CanActInCombat, entity.TurnBased.HadTurnInCombat, entity.TurnBased.IsActiveCombatTurn)
@@ -350,18 +349,8 @@ local function midActionLock(entity)
     end
 end
 
+-- same answer as FTBParticipant.field_18, without SE's deprecation warning for the unnamed field
 local function isInFTB(entity)
-    local ftb = entity.FTBParticipant
-    if not ftb then
-        return false
-    end
-    -- field_18 is an unnamed SE field and could get renamed in a later SE, check once
-    if ftbFieldOk == nil then
-        ftbFieldOk = pcall(function () return ftb.field_18 end)
-    end
-    if ftbFieldOk then
-        return ftb.field_18 ~= nil
-    end
     return entity.Uuid ~= nil and M.Osi.IsInForceTurnBasedMode(entity.Uuid.EntityUuid) == 1
 end
 

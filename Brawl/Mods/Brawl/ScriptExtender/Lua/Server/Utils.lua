@@ -602,17 +602,6 @@ local function getEnemyFactions()
     return enemyFactions
 end
 
-local function getFTBEntity()
-    if State.Session.Players then
-        for uuid, _ in pairs(State.Session.Players) do
-            local entity = Ext.Entity.Get(uuid)
-            if entity and entity.FTBParticipant then
-                return entity.FTBParticipant.field_18
-            end
-        end
-    end
-end
-
 local function getNarrativeCombatLabel(combatGuid)
     local narrativeCombat = Osi.DB_GLO_NarrativeCombat_ID:Get(nil, combatGuid)
     if narrativeCombat and #narrativeCombat > 0 and narrativeCombat[1][1] then
@@ -909,7 +898,6 @@ return {
     hasLoseControlStatus = hasLoseControlStatus,
     isHostileTarget = isHostileTarget,
     getEnemyFactions = getEnemyFactions,
-    getFTBEntity = getFTBEntity,
     getNarrativeCombatLabel = getNarrativeCombatLabel,
     getCombatEntity = getCombatEntity,
     joinCombat = joinCombat,
