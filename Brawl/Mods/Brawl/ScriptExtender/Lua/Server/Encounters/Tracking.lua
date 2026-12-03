@@ -132,3 +132,10 @@ Ext.Osiris.RegisterListener("Died", 1, "after", onDied)
 Ext.Osiris.RegisterListener("LevelGameplayStarted", 2, "after", function(level, _)
     Encounters.Tracking.load(level)
 end)
+-- a Lua reset wipes the in-memory list too, LevelGameplayStarted doesn't fire for that
+Ext.Events.ResetCompleted:Subscribe(function ()
+    local host = Osi.GetHostCharacter()
+    if host then
+        Encounters.Tracking.load(Osi.GetRegion(host))
+    end
+end)
