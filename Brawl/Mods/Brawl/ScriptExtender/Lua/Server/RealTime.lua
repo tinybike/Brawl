@@ -10,13 +10,14 @@ local function sendSelectCharacter(uuid, reason)
         return
     end
     if Osi.IsDead(uuid) == 1 then
-        debugPrint(string.format("sendSelectCharacter SKIPPED (target dead) target=%s reason=%s",
-            M.Utils.getDisplayName(uuid) or tostring(uuid), reason or "?"))
+        debugPrint("sendSelectCharacter skipped, target dead", uuid, reason)
         return
     end
     local userId = State.Session.Players[uuid] and State.Session.Players[uuid].userId
-    debugPrint(string.format("sendSelectCharacter target=%s userId=%s reason=%s",
-        M.Utils.getDisplayName(uuid) or tostring(uuid), tostring(userId), reason or "?"))
+    if Constants.DEBUG_LOGGING then
+        debugPrint(string.format("sendSelectCharacter target=%s userId=%s reason=%s",
+            M.Utils.getDisplayName(uuid) or tostring(uuid), tostring(userId), reason or "?"))
+    end
     if userId then
         Ext.ServerNet.PostMessageToUser(userId, "SelectCharacter", uuid)
     else
@@ -97,9 +98,7 @@ local function stopAllPulseActionTimers()
 end
 
 local function pauseCombatRoundTimer(combatGuid)
-    debugPrint(string.format("pauseCombatRoundTimer combatGuid=%s timerWasSet=%s",
-        tostring(combatGuid),
-        tostring(State.Session.CombatRoundTimer and State.Session.CombatRoundTimer[combatGuid] ~= nil)))
+    debugPrint("pauseCombatRoundTimer", combatGuid)
     State.Session.IsNextCombatRoundQueued = false
     if State.Session.CombatRoundTimer and State.Session.CombatRoundTimer[combatGuid] then
         Ext.Timer.Pause(State.Session.CombatRoundTimer[combatGuid])
@@ -113,9 +112,7 @@ local function resumeCombatRoundTimer(combatGuid)
 end
 
 local function cancelCombatRoundTimer(combatGuid)
-    debugPrint(string.format("cancelCombatRoundTimer combatGuid=%s timerWasSet=%s",
-        tostring(combatGuid),
-        tostring(State.Session.CombatRoundTimer and State.Session.CombatRoundTimer[combatGuid] ~= nil)))
+    debugPrint("cancelCombatRoundTimer", combatGuid)
     State.Session.IsNextCombatRoundQueued = false
     if State.Session.CombatRoundTimer and State.Session.CombatRoundTimer[combatGuid] then
         Ext.Timer.Cancel(State.Session.CombatRoundTimer[combatGuid])
@@ -163,6 +160,9 @@ end
 
 -- NB: is the wrapping timer getting paused correctly during pause?
 local function dumpInitsForLog(tag)
+    if not Constants.DEBUG_LOGGING then
+        return
+    end
     local entries = {}
     for uuid, _ in pairs(State.Session.Players or {}) do
         local entity = Ext.Entity.Get(uuid)
@@ -191,10 +191,9 @@ local function nextCombatRound()
     local targeting = State.areAnyPlayersTargeting()
     local casting = State.isAnyDirectlyControlledCasting()
     local inFTB = Pause.isPartyInFTB()
-    debugPrint(string.format("nextCombatRound called: targeting=%s casting=%s inFTB=%s",
-        tostring(targeting), tostring(casting), tostring(inFTB)))
+    debugPrint("nextCombatRound called: targeting", targeting, "casting", casting, "inFTB", inFTB)
     if targeting or casting then
-        debugPrint(string.format("  -> queued (%s)", targeting and "targeting" or "committed cast in flight"))
+        debugPrint("  -> queued")
         State.Session.IsNextCombatRoundQueued = true
     elseif not inFTB then
         dumpInitsForLog("nextCombatRound START")
@@ -223,8 +222,7 @@ local function nextCombatRound()
         for userId, intendedUuid in pairs(intendedByUser) do
             local lastClickAt = State.Session.LastGainedControlAt and State.Session.LastGainedControlAt[userId]
             if lastClickAt and (now - lastClickAt) < RECENT_CLICK_WINDOW_MS then
-                debugPrint(string.format("preRoundTurnover SKIP userId=%s (recent click %dms ago)",
-                    tostring(userId), now - lastClickAt))
+                debugPrint("preRoundTurnover skip, recent click", userId, now - lastClickAt)
             else
                 sendSelectCharacter(intendedUuid, "RT.preRoundTurnover")
             end
@@ -256,7 +254,7 @@ local function startCombatRoundTimer(combatGuid)
     -- if not State.isInCombat() then
     --     Osi.PauseCombat(combatGuid)
     -- end
-    debugPrint(string.format("startCombatRoundTimer combatGuid=%s duration=%dms", tostring(combatGuid), getCombatRoundDuration()))
+    debugPrint("startCombatRoundTimer", combatGuid, getCombatRoundDuration())
     cancelCombatRoundTimer(combatGuid)
     if not Utils.isToT() then
         State.Session.CombatRoundTimer[combatGuid] = Ext.Timer.WaitFor(getCombatRoundDuration(), nextCombatRound)
@@ -336,7 +334,7 @@ local function onCombatRoundStarted(combatGuid, round)
         print("party is in FTB, pausing underlying combat", combatGuid, round)
         return Osi.PauseCombat(combatGuid)
     end
-    dumpInitsForLog(string.format("RT.onCombatRoundStarted START round=%d", round or -1))
+    dumpInitsForLog("RT.onCombatRoundStarted START round=" .. tostring(round))
     Ext.ServerNet.BroadcastMessage("CombatRoundStarted", "")
     if not M.Utils.isToT() then
         if not State.Session.CombatHelper then
@@ -391,7 +389,7 @@ local function onCombatRoundStarted(combatGuid, round)
     TurnOrder.bumpDirectlyControlledInitiativeRolls()
     TurnOrder.reorderByInitiativeRoll(true)
     TurnOrder.setPlayerTurnsActive()
-    dumpInitsForLog(string.format("RT.onCombatRoundStarted POST-bump round=%d", round or -1))
+    dumpInitsForLog("RT.onCombatRoundStarted POST-bump round=" .. tostring(round))
     -- Engine doesn't fire TurnStarted on enemies in RT mode, so any status whose tick-source is an enemy never ticks. Manually decrement
     -- CurrentLifeTime by one round's worth on each such status. See Spells.tickStatusDurations for the full target/caster/TWS matrix.
     Spells.tickStatusDurations()
@@ -639,9 +637,7 @@ local function onServerInterruptDecision()
 end
 
 local function onEnteredForceTurnBased(uuid)
-    debugPrint(string.format("onEnteredForceTurnBased: entity=%s pendingSet=%s",
-        M.Utils.getDisplayName(uuid) or tostring(uuid),
-        tostring(State.Session.PendingSelectCharOnFTB and next(State.Session.PendingSelectCharOnFTB) ~= nil)))
+    debugPrint("onEnteredForceTurnBased", uuid)
     -- Fix partial mid-round TurnBased state per party member; without this the engine can stall on env-turn transition.
     if M.Osi.IsPartyMember(uuid, 1) == 1 then
         local entity = Ext.Entity.Get(uuid)
