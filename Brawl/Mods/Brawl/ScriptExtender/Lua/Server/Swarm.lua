@@ -889,12 +889,35 @@ local function onCombatEnded()
     TurnOrder.clearAllNaturalInitiative()
     Leaderboard.dumpToConsole()
     Leaderboard.postDataToClients()
+    -- with the host handed to another mod's AI, the game leaves the whole party in turn-based mode after the fight
+    if State.Session.GameAIPlayedThisFight then
+        State.Session.GameAIPlayedThisFight = nil
+        -- the game normally lets go by itself after about 5s, only clean up when it didn't
+        Ext.Timer.WaitFor(6000, function ()
+            for uuid, _ in pairs(State.Session.Players or {}) do
+                if Osi.IsInCombat(uuid) == 1 then
+                    return
+                end
+            end
+            for uuid, _ in pairs(State.Session.Players or {}) do
+                if Osi.IsInForceTurnBasedMode(uuid) == 1 then
+                    Osi.ForceTurnBasedMode(uuid, 0)
+                end
+            end
+        end)
+    end
 end
 
 -- When a player character joins combat mid-round (e.g. late entrance into an
 -- in-progress fight), recompute initiative/turn ordering so they get slotted
 -- into the swarm turn order correctly. Players present at round start are
 -- tracked in SwarmTurnOrderPlayers and skipped here to avoid redundant recalcs.
+local function onStatusApplied(targetGuid, statusId)
+    if AI.isGameAIStatus(statusId) and M.Osi.IsPartyMember(targetGuid, 1) == 1 then
+        State.Session.GameAIPlayedThisFight = true
+    end
+end
+
 local function onEnteredCombat(uuid)
     if not uuid then return end
     if M.Osi.IsPartyMember(uuid, 1) == 1 then
@@ -1155,6 +1178,7 @@ return {
         onCombatStarted = onCombatStarted,
         onCombatRoundStarted = onCombatRoundStarted,
         onCombatEnded = onCombatEnded,
+        onStatusApplied = onStatusApplied,
         onEnteredCombat = onEnteredCombat,
         onTurnStarted = onTurnStarted,
         onTurnEnded = onTurnEnded,

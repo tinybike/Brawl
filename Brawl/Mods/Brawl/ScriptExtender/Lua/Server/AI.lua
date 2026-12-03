@@ -198,4 +198,13 @@ return {
     actOnFriendlyTarget = actOnFriendlyTarget,
     findTarget = findTarget,
     act = act,
+    playedByGameAI = playedByGameAI,
+    isGameAIStatus = function (statusId)
+        for _, status in ipairs(GAME_AI_STATUSES) do
+            if status == statusId then
+                return true
+            end
+        end
+        return false
+    end,
 }
