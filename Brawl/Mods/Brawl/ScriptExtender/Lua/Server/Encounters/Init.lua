@@ -283,7 +283,19 @@ function Encounters.spawnAtPlayer(opts)
     return guids
 end
 
-Ext.RegisterNetListener("Encounters.SpawnAtPlayer", function(channel, payload, userId)
+-- Spawning and the encounter settings are host only. A refused setter sends the real value back so the
+-- client's checkbox doesn't stay wrong.
+local function hostOnly(handler, stateChannel, getState)
+    return function(channel, payload, userId)
+        if Commands.isHostUser(userId) then
+            handler(payload, userId)
+        elseif stateChannel then
+            Ext.ServerNet.PostMessageToUser(userId, stateChannel, tostring(getState()))
+        end
+    end
+end
+
+Ext.RegisterNetListener("Encounters.SpawnAtPlayer", function(payload, userId)
     local opts = {}
     if payload and payload ~= "" then
         local ok, parsed = pcall(Ext.Json.Parse, payload)
@@ -302,55 +314,55 @@ Ext.RegisterNetListener("Encounters.SpawnAtPlayer", function(channel, payload, u
     Encounters.spawnAtPlayer(opts)
 end)
 
-Ext.RegisterNetListener("Encounters.SetAutoSpawnOnCombatStart", function(channel, payload, userId)
+Ext.RegisterNetListener("Encounters.SetAutoSpawnOnCombatStart", hostOnly(function(payload)
     setAutoSpawnOnCombatStart(payload == "true")
     debugPrint(string.format("[Encounters] AutoSpawnOnCombatStart = %s", tostring(getAutoSpawnOnCombatStart())))
-end)
+end, "Encounters.AutoSpawnState", getAutoSpawnOnCombatStart))
 
 Ext.RegisterNetListener("Encounters.RequestAutoSpawnState", function(channel, payload, userId)
     Ext.ServerNet.PostMessageToUser(userId, "Encounters.AutoSpawnState", tostring(getAutoSpawnOnCombatStart()))
 end)
 
-Ext.RegisterNetListener("Encounters.SetHostileToAll", function(channel, payload, userId)
+Ext.RegisterNetListener("Encounters.SetHostileToAll", hostOnly(function(payload)
     setHostileToAllEncounter(payload == "true")
     debugPrint(string.format("[Encounters] HostileToAllEncounter = %s", tostring(getHostileToAllEncounter())))
-end)
+end, "Encounters.HostileToAllState", getHostileToAllEncounter))
 
 Ext.RegisterNetListener("Encounters.RequestHostileToAllState", function(channel, payload, userId)
     Ext.ServerNet.PostMessageToUser(userId, "Encounters.HostileToAllState", tostring(getHostileToAllEncounter()))
 end)
 
-Ext.RegisterNetListener("Encounters.SetAutoSpawnPerRoundEnabled", function(channel, payload, userId)
+Ext.RegisterNetListener("Encounters.SetAutoSpawnPerRoundEnabled", hostOnly(function(payload)
     setAutoSpawnPerRoundEnabled(payload == "true")
     debugPrint(string.format("[Encounters] AutoSpawnPerRoundEnabled = %s", tostring(getAutoSpawnPerRoundEnabled())))
-end)
+end, "Encounters.AutoSpawnPerRoundEnabledState", getAutoSpawnPerRoundEnabled))
 
 Ext.RegisterNetListener("Encounters.RequestAutoSpawnPerRoundEnabled", function(channel, payload, userId)
     Ext.ServerNet.PostMessageToUser(userId, "Encounters.AutoSpawnPerRoundEnabledState", tostring(getAutoSpawnPerRoundEnabled()))
 end)
 
-Ext.RegisterNetListener("Encounters.SetAutoSpawnPerRoundChance", function(channel, payload, userId)
+Ext.RegisterNetListener("Encounters.SetAutoSpawnPerRoundChance", hostOnly(function(payload)
     setAutoSpawnPerRoundChance(payload)
     debugPrint(string.format("[Encounters] AutoSpawnPerRoundChance = %d", getAutoSpawnPerRoundChance()))
-end)
+end, "Encounters.AutoSpawnPerRoundChanceState", getAutoSpawnPerRoundChance))
 
 Ext.RegisterNetListener("Encounters.RequestAutoSpawnPerRoundChance", function(channel, payload, userId)
     Ext.ServerNet.PostMessageToUser(userId, "Encounters.AutoSpawnPerRoundChanceState", tostring(getAutoSpawnPerRoundChance()))
 end)
 
-Ext.RegisterNetListener("Encounters.SetRandomEncountersInWildEnabled", function(channel, payload, userId)
+Ext.RegisterNetListener("Encounters.SetRandomEncountersInWildEnabled", hostOnly(function(payload)
     setRandomEncountersInWildEnabled(payload == "true")
     debugPrint(string.format("[Encounters] RandomEncountersInWildEnabled = %s", tostring(getRandomEncountersInWildEnabled())))
-end)
+end, "Encounters.RandomEncountersInWildEnabledState", getRandomEncountersInWildEnabled))
 
 Ext.RegisterNetListener("Encounters.RequestRandomEncountersInWildEnabled", function(channel, payload, userId)
     Ext.ServerNet.PostMessageToUser(userId, "Encounters.RandomEncountersInWildEnabledState", tostring(getRandomEncountersInWildEnabled()))
 end)
 
-Ext.RegisterNetListener("Encounters.SetRandomEncountersInWildChance", function(channel, payload, userId)
+Ext.RegisterNetListener("Encounters.SetRandomEncountersInWildChance", hostOnly(function(payload)
     setRandomEncountersInWildChance(payload)
     debugPrint(string.format("[Encounters] RandomEncountersInWildChance = %d", getRandomEncountersInWildChance()))
-end)
+end, "Encounters.RandomEncountersInWildChanceState", getRandomEncountersInWildChance))
 
 Ext.RegisterNetListener("Encounters.RequestRandomEncountersInWildChance", function(channel, payload, userId)
     Ext.ServerNet.PostMessageToUser(userId, "Encounters.RandomEncountersInWildChanceState", tostring(getRandomEncountersInWildChance()))
@@ -431,6 +443,12 @@ local function wildernessTick()
     if Osi.IsInCombat(host) == 1 then
         wildLastPos = nil
         wildDistanceAccum = 0
+        return
+    end
+    -- no rolls during dialog, pause or at camp; drop the last position so a teleport out of it doesn't count as walking
+    local hostEntity = Ext.Entity.Get(host)
+    if State.Session.IsInDialog or Pause.isPartyInFTB() or (hostEntity and hostEntity.CampPresence ~= nil) then
+        wildLastPos = nil
         return
     end
     local px, py, pz = Osi.GetPosition(host)
