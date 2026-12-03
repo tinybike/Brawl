@@ -618,6 +618,8 @@ local SPEED_BOOST_VALUES = {
     DASH = 1.0,
     DASH_STACKED = 1.0,
     DASH_STACKED_2 = 1.0,
+    -- Smarter AI's free dash
+    DASH_FREE = 1.0,
     HASTE = 0.5,
     LONGSTRIDER = 0.1,
 }
