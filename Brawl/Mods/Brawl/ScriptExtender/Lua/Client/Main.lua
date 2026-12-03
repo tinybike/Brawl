@@ -1,141 +1,58 @@
-local ModToggleHotkey = {ScanCode = "F11", Modifier = "NONE"}
-local ModeToggleHotkey = {ScanCode = "F11", Modifier = "LCtrl"}
-local CompanionAIToggleHotkey = {ScanCode = "F11", Modifier = "LShift"}
-local QueueCompanionAIActionsHotkey = {ScanCode = "C", Modifier = "LCtrl"}
-local FullAutoToggleHotkey = {ScanCode = "F6", Modifier = "NONE"}
-local PauseToggleHotkey = {ScanCode = "SPACE", Modifier = "LShift"}
-local TargetCloserEnemyHotkey = {ScanCode = "COMMA", Modifier = "NONE"}
-local TargetFartherEnemyHotkey = {ScanCode = "PERIOD", Modifier = "NONE"}
-local OnMeHotkey = {ScanCode = "NUM_1", Modifier = "LAlt"}
-local AttackMyTargetHotkey = {ScanCode = "NUM_2", Modifier = "LAlt"}
-local AttackMoveHotkey = {ScanCode = "A", Modifier = "LAlt"}
-local MovePartyHotkey = {ScanCode = "NONE", Modifier = "NONE"}
-local MovePartyChordEnabled = true
-local RequestHealHotkey = {ScanCode = "E", Modifier = "LAlt"}
-local ChangeTacticsHotkey = {ScanCode = "C", Modifier = "LAlt"}
-local LeaderboardToggleHotkey = {ScanCode = "V", Modifier = "LCtrl"}
-local ActionButtonHotkeys = {
-    {ScanCode = "NUM_1", Modifier = "LShift"},
-    {ScanCode = "NUM_2", Modifier = "LShift"},
-    {ScanCode = "NUM_3", Modifier = "LShift"},
-    {ScanCode = "NUM_4", Modifier = "LShift"},
-    {ScanCode = "NUM_5", Modifier = "LShift"},
-    {ScanCode = "NUM_6", Modifier = "LShift"},
-    {ScanCode = "NUM_7", Modifier = "LShift"},
-    {ScanCode = "NUM_8", Modifier = "LShift"},
-    {ScanCode = "NUM_9", Modifier = "LShift"},
+-- One entry per hotkey. Keyboard binding is MCM "<id>_hotkey", controller is "controller_<id>_hotkey",
+-- "..._hotkey_2" for the second button and "..._hotkey_override" to swallow the game's own action.
+local Hotkeys = {
+    {id = "mod_toggle", channel = "ModToggle", key = {ScanCode = "F11", Modifier = "NONE"}},
+    {id = "mode_toggle", channel = "ModeToggle", key = {ScanCode = "F11", Modifier = "LCtrl"}},
+    {id = "companion_ai_toggle", channel = "CompanionAIToggle", key = {ScanCode = "F11", Modifier = "LShift"}},
+    {id = "queue_companion_ai_actions", channel = "QueueCompanionAIActions", key = {ScanCode = "C", Modifier = "LCtrl"}},
+    {id = "full_auto_toggle", channel = "FullAutoToggle", key = {ScanCode = "F6", Modifier = "NONE"}},
+    {id = "pause_toggle", key = {ScanCode = "SPACE", Modifier = "LShift"}, pad = {"RightStick", ""}},
+    {id = "target_closer_enemy", channel = "TargetCloserEnemy", key = {ScanCode = "COMMA", Modifier = "NONE"}, pad = {"DPadLeft", ""}},
+    {id = "target_farther_enemy", channel = "TargetFartherEnemy", key = {ScanCode = "PERIOD", Modifier = "NONE"}, pad = {"DPadRight", ""}},
+    {id = "on_me", channel = "OnMe", key = {ScanCode = "NUM_1", Modifier = "LAlt"}},
+    {id = "attack_my_target", channel = "AttackMyTarget", key = {ScanCode = "NUM_2", Modifier = "LAlt"}},
+    {id = "attack_move", channel = "AttackMove", key = {ScanCode = "A", Modifier = "LAlt"}},
+    {id = "move_party", channel = "MoveParty", key = {ScanCode = "NONE", Modifier = "NONE"}},
+    {id = "request_heal", channel = "RequestHeal", key = {ScanCode = "E", Modifier = "LAlt"}},
+    {id = "change_tactics", channel = "ChangeTactics", key = {ScanCode = "C", Modifier = "LAlt"}},
+    {id = "leaderboard_toggle", channel = "LeaderboardToggle", key = {ScanCode = "V", Modifier = "LCtrl"}},
 }
-local ControllerModToggleHotkey = {"", ""}
-local ControllerModeToggleHotkey = {"", ""}
-local ControllerCompanionAIToggleHotkey = {"", ""}
-local ControllerQueueCompanionAIActionsHotkey = {"", ""}
-local ControllerFullAutoToggleHotkey = {"", ""}
-local ControllerPauseToggleHotkey = {"RightStick", ""}
-local ControllerTargetCloserEnemyHotkey = {"DPadLeft", ""}
-local ControllerTargetFartherEnemyHotkey = {"DPadRight", ""}
-local ControllerOnMeHotkey = {"", ""}
-local ControllerAttackMyTargetHotkey = {"", ""}
-local ControllerAttackMoveHotkey = {"", ""}
-local ControllerMovePartyHotkey = {"", ""}
-local ControllerRequestHealHotkey = {"", ""}
-local ControllerChangeTacticsHotkey = {"", ""}
-local ControllerLeaderboardToggleHotkey = {"", ""}
-local ControllerActionButtonHotkeys = {{"A", ""}, {"B", ""}, {"X", ""}, {"Y", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""}}
-local ControllerModToggleHotkeyOverride = false
-local ControllerModeToggleHotkeyOverride = false
-local ControllerCompanionAIToggleHotkeyOverride = false
-local ControllerFullAutoToggleHotkeyOverride = false
-local ControllerPauseToggleHotkeyOverride = false
-local ControllerTargetCloserEnemyHotkeyOverride = false
-local ControllerTargetFartherEnemyHotkeyOverride = false
-local ControllerOnMeHotkeyOverride = false
-local ControllerAttackMyTargetHotkeyOverride = false
-local ControllerAttackMoveHotkeyOverride = false
-local ControllerMovePartyHotkeyOverride = false
-local ControllerRequestHealHotkeyOverride = false
-local ControllerChangeTacticsHotkeyOverride = false
-local ControllerActionButtonHotkeysOverride = {false, false, false, false, false, false, false, false, false}
-local ControllerLeaderboardToggleHotkeyOverride = false
+local defaultActionPadButtons = {"A", "B", "X", "Y"}
+for i = 1, 9 do
+    table.insert(Hotkeys, {
+        id = "action_" .. i,
+        channel = "ActionButton",
+        padChannel = "ControllerActionButton",
+        payload = tostring(i),
+        key = {ScanCode = "NUM_" .. i, Modifier = "LShift"},
+        pad = {defaultActionPadButtons[i] or "", ""},
+    })
+end
+for _, hotkey in ipairs(Hotkeys) do
+    hotkey.pad = hotkey.pad or {"", ""}
+    hotkey.padOverride = false
+end
+local MovePartyChordEnabled = true
 if MCM then
-    ModToggleHotkey = MCM.Get("mod_toggle_hotkey")
-    ModeToggleHotkey = MCM.Get("mode_toggle_hotkey")
-    CompanionAIToggleHotkey = MCM.Get("companion_ai_toggle_hotkey")
-    QueueCompanionAIActionsHotkey = MCM.Get("queue_companion_ai_actions_hotkey")
-    FullAutoToggleHotkey = MCM.Get("full_auto_toggle_hotkey")
-    PauseToggleHotkey = MCM.Get("pause_toggle_hotkey")
-    TargetCloserEnemyHotkey = MCM.Get("target_closer_enemy_hotkey")
-    TargetFartherEnemyHotkey = MCM.Get("target_farther_enemy_hotkey")
-    OnMeHotkey = MCM.Get("on_me_hotkey")
-    AttackMyTargetHotkey = MCM.Get("attack_my_target_hotkey")
-    AttackMoveHotkey = MCM.Get("attack_move_hotkey")
-    MovePartyHotkey = MCM.Get("move_party_hotkey")
+    for _, hotkey in ipairs(Hotkeys) do
+        local padId = "controller_" .. hotkey.id .. "_hotkey"
+        hotkey.key = MCM.Get(hotkey.id .. "_hotkey")
+        hotkey.pad = {MCM.Get(padId), MCM.Get(padId .. "_2")}
+        hotkey.padOverride = MCM.Get(padId .. "_override")
+    end
     MovePartyChordEnabled = MCM.Get("move_party_chord_enabled")
-    RequestHealHotkey = MCM.Get("request_heal_hotkey")
-    ChangeTacticsHotkey = MCM.Get("change_tactics_hotkey")
-    LeaderboardToggleHotkey = MCM.Get("leaderboard_toggle_hotkey")
-    ActionButtonHotkeys = {
-        MCM.Get("action_1_hotkey"),
-        MCM.Get("action_2_hotkey"),
-        MCM.Get("action_3_hotkey"),
-        MCM.Get("action_4_hotkey"),
-        MCM.Get("action_5_hotkey"),
-        MCM.Get("action_6_hotkey"),
-        MCM.Get("action_7_hotkey"),
-        MCM.Get("action_8_hotkey"),
-        MCM.Get("action_9_hotkey"),
-    }
-    ControllerModToggleHotkey = {MCM.Get("controller_mod_toggle_hotkey"), MCM.Get("controller_mod_toggle_hotkey_2")}
-    ControllerModeToggleHotkey = {MCM.Get("controller_mode_toggle_hotkey"), MCM.Get("controller_mode_toggle_hotkey_2")}
-    ControllerCompanionAIToggleHotkey = {MCM.Get("controller_companion_ai_toggle_hotkey"), MCM.Get("controller_companion_ai_toggle_hotkey_2")}
-    ControllerQueueCompanionAIActionsHotkey = {MCM.Get("controller_queue_companion_ai_actions_hotkey"), MCM.Get("controller_queue_companion_ai_actions_hotkey_2")}
-    ControllerFullAutoToggleHotkey = {MCM.Get("controller_full_auto_toggle_hotkey"), MCM.Get("controller_full_auto_toggle_hotkey_2")}
-    ControllerPauseToggleHotkey = {MCM.Get("controller_pause_toggle_hotkey"), MCM.Get("controller_pause_toggle_hotkey_2")}
-    ControllerTargetCloserEnemyHotkey = {MCM.Get("controller_target_closer_enemy_hotkey"), MCM.Get("controller_target_closer_enemy_hotkey_2")}
-    ControllerTargetFartherEnemyHotkey = {MCM.Get("controller_target_farther_enemy_hotkey"), MCM.Get("controller_target_farther_enemy_hotkey_2")}
-    ControllerOnMeHotkey = {MCM.Get("controller_on_me_hotkey"), MCM.Get("controller_on_me_hotkey_2")}
-    ControllerAttackMyTargetHotkey = {MCM.Get("controller_attack_my_target_hotkey"), MCM.Get("controller_attack_my_target_hotkey_2")}
-    ControllerAttackMoveHotkey = {MCM.Get("controller_attack_move_hotkey"), MCM.Get("controller_attack_move_hotkey_2")}
-    ControllerMovePartyHotkey = {MCM.Get("controller_move_party_hotkey"), MCM.Get("controller_move_party_hotkey_2")}
-    ControllerRequestHealHotkey = {MCM.Get("controller_request_heal_hotkey"), MCM.Get("controller_request_heal_hotkey_2")}
-    ControllerChangeTacticsHotkey = {MCM.Get("controller_change_tactics_hotkey"), MCM.Get("controller_change_tactics_hotkey_2")}
-    ControllerLeaderboardToggleHotkey = {MCM.Get("controller_leaderboard_toggle_hotkey"), MCM.Get("controller_leaderboard_toggle_hotkey_2")}
-    ControllerActionButtonHotkeys = {
-        {MCM.Get("controller_action_1_hotkey"), MCM.Get("controller_action_1_hotkey_2")},
-        {MCM.Get("controller_action_2_hotkey"), MCM.Get("controller_action_2_hotkey_2")},
-        {MCM.Get("controller_action_3_hotkey"), MCM.Get("controller_action_3_hotkey_2")},
-        {MCM.Get("controller_action_4_hotkey"), MCM.Get("controller_action_4_hotkey_2")},
-        {MCM.Get("controller_action_5_hotkey"), MCM.Get("controller_action_5_hotkey_2")},
-        {MCM.Get("controller_action_6_hotkey"), MCM.Get("controller_action_6_hotkey_2")},
-        {MCM.Get("controller_action_7_hotkey"), MCM.Get("controller_action_7_hotkey_2")},
-        {MCM.Get("controller_action_8_hotkey"), MCM.Get("controller_action_8_hotkey_2")},
-        {MCM.Get("controller_action_9_hotkey"), MCM.Get("controller_action_9_hotkey_2")},
-    }
-    ControllerModToggleHotkeyOverride = MCM.Get("controller_mod_toggle_hotkey_override")
-    ControllerModeToggleHotkeyOverride = MCM.Get("controller_mode_toggle_hotkey_override")
-    ControllerCompanionAIToggleHotkeyOverride = MCM.Get("controller_companion_ai_toggle_hotkey_override")
-    ControllerQueueCompanionAIActionsHotkeyOverride = MCM.Get("controller_queue_companion_ai_actions_hotkey_override")
-    ControllerFullAutoToggleHotkeyOverride = MCM.Get("controller_full_auto_toggle_hotkey_override")
-    ControllerPauseToggleHotkeyOverride = MCM.Get("controller_pause_toggle_hotkey_override")
-    ControllerTargetCloserEnemyHotkeyOverride = MCM.Get("controller_target_closer_enemy_hotkey_override")
-    ControllerTargetFartherEnemyHotkeyOverride = MCM.Get("controller_target_farther_enemy_hotkey_override")
-    ControllerOnMeHotkeyOverride = MCM.Get("controller_on_me_hotkey_override")
-    ControllerAttackMyTargetHotkeyOverride = MCM.Get("controller_attack_my_target_hotkey_override")
-    ControllerAttackMoveHotkeyOverride = MCM.Get("controller_attack_move_hotkey_override")
-    ControllerMovePartyHotkeyOverride = MCM.Get("controller_move_party_hotkey_override")
-    ControllerRequestHealHotkeyOverride = MCM.Get("controller_request_heal_hotkey_override")
-    ControllerChangeTacticsHotkeyOverride = MCM.Get("controller_change_tactics_hotkey_override")
-    ControllerLeaderboardToggleHotkeyOverride = MCM.Get("controller_leaderboard_toggle_hotkey_override")
-    ControllerActionButtonHotkeysOverride = {
-        MCM.Get("controller_action_1_hotkey_override"),
-        MCM.Get("controller_action_2_hotkey_override"),
-        MCM.Get("controller_action_3_hotkey_override"),
-        MCM.Get("controller_action_4_hotkey_override"),
-        MCM.Get("controller_action_5_hotkey_override"),
-        MCM.Get("controller_action_6_hotkey_override"),
-        MCM.Get("controller_action_7_hotkey_override"),
-        MCM.Get("controller_action_8_hotkey_override"),
-        MCM.Get("controller_action_9_hotkey_override"),
-    }
+end
+
+-- MCM setting id -> setter, for when a binding changes in game
+local HotkeySettings = {
+    move_party_chord_enabled = function (value) MovePartyChordEnabled = value end,
+}
+for _, hotkey in ipairs(Hotkeys) do
+    local padId = "controller_" .. hotkey.id .. "_hotkey"
+    HotkeySettings[hotkey.id .. "_hotkey"] = function (value) hotkey.key = {ScanCode = value.ScanCode, Modifier = value.Modifier} end
+    HotkeySettings[padId] = function (value) hotkey.pad[1] = value end
+    HotkeySettings[padId .. "_2"] = function (value) hotkey.pad[2] = value end
+    HotkeySettings[padId .. "_override"] = function (value) hotkey.padOverride = value end
 end
 local DirectlyControlledCharacter = nil
 local DirectlyControlledCharacterIndex = 1
@@ -246,8 +163,9 @@ function KeybindingManager:IsModifierPressed(e, modifiers)
     return self:AreAllModifiersPresent(e.Modifiers, activeModifiers) and self:AreAllActiveModifiersPressed(eActiveModifiers, activeModifiers)
 end
 
+-- SE 33 hands e.Key over as an enum, tostring gives the plain label on every version
 local function isKeybindingPressed(e, keybinding)
-    if e.Key ~= keybinding.ScanCode then
+    if not keybinding or tostring(e.Key) ~= keybinding.ScanCode then
         return false
     end
     return KeybindingManager:IsModifierPressed(e, keybinding.Modifier)
@@ -311,7 +229,7 @@ local function getPositionInfo()
     return nil
 end
 
-local function postPauseToggle(source)
+local function postPauseToggle()
     local ctrl = getDirectlyControlledCharacter()
     local inFTB = isInFTB(ctrl)
     if inFTB then
@@ -319,58 +237,6 @@ local function postPauseToggle(source)
     else
         Ext.ClientNet.PostMessageToServer("EnterFTB", "")
     end
-end
-
-local function postModToggle()
-    Ext.ClientNet.PostMessageToServer("ModToggle", "")
-end
-
-local function postModeToggle()
-    Ext.ClientNet.PostMessageToServer("ModeToggle", "")
-end
-
-local function postCompanionAIToggle()
-    Ext.ClientNet.PostMessageToServer("CompanionAIToggle", "")
-end
-
-local function postQueueCompanionAIActions()
-    Ext.ClientNet.PostMessageToServer("QueueCompanionAIActions", "")
-end
-
-local function postFullAutoToggle()
-    Ext.ClientNet.PostMessageToServer("FullAutoToggle", "")
-end
-
-local function postTargetCloserEnemy()
-    Ext.ClientNet.PostMessageToServer("TargetCloserEnemy", "")
-end
-
-local function postTargetFartherEnemy()
-    Ext.ClientNet.PostMessageToServer("TargetFartherEnemy", "")
-end
-
-local function postOnMe()
-    Ext.ClientNet.PostMessageToServer("OnMe", "")
-end
-
-local function postAttackMyTarget()
-    Ext.ClientNet.PostMessageToServer("AttackMyTarget", "")
-end
-
-local function postAttackMove()
-    Ext.ClientNet.PostMessageToServer("AttackMove", "")
-end
-
-local function postRequestHeal()
-    Ext.ClientNet.PostMessageToServer("RequestHeal", "")
-end
-
-local function postChangeTactics()
-    Ext.ClientNet.PostMessageToServer("ChangeTactics", "")
-end
-
-local function postLeaderboardToggle()
-    Ext.ClientNet.PostMessageToServer("LeaderboardToggle", "")
 end
 
 local function postRequestLoadouts()
@@ -412,14 +278,6 @@ end
 -- Mirrors the Choices list in MCM_blueprint.json's "active_character_archetype" entry.  Empty string = no override (auto-detect).
 local ARCHETYPE_CHOICES = {"", "melee", "mage", "ranged", "healer", "healer_melee", "melee_magic", "monk", "barbarian"}
 
-local function postControllerActionButton(actionButtonLabel)
-    Ext.ClientNet.PostMessageToServer("ControllerActionButton", tostring(actionButtonLabel))
-end
-
-local function postActionButton(actionButtonLabel)
-    Ext.ClientNet.PostMessageToServer("ActionButton", tostring(actionButtonLabel))
-end
-
 local function postClickPosition()
     Ext.ClientNet.PostMessageToServer("ClickPosition", Ext.Json.Stringify(getPositionInfo()))
 end
@@ -434,98 +292,32 @@ local function postMoveParty(positionInfo)
     Ext.ClientNet.PostMessageToServer("MoveParty", positionInfo and Ext.Json.Stringify(positionInfo) or "")
 end
 
+local function fireHotkey(hotkey, fromPad)
+    if hotkey.id == "pause_toggle" then
+        postPauseToggle()
+    elseif hotkey.id == "leaderboard_toggle" and not fromPad and LeaderboardWindow then
+        LeaderboardWindow:Destroy()
+        LeaderboardWindow = nil
+        cellRefs.party = {}
+        cellRefs.enemy = {}
+        LoadoutsTabHandle = nil
+        LoadoutsContentHandle = nil
+    else
+        Ext.ClientNet.PostMessageToServer(fromPad and hotkey.padChannel or hotkey.channel, hotkey.payload or "")
+    end
+end
+
 local function onKeyInput(e)
-    -- Track modifier-key state for mouse-chord bindings
+    local key = tostring(e.Key)
+    -- Mouse events don't carry modifiers, so keep track of them here for the move-party chord
     if e.Event == "KeyDown" or e.Event == "KeyUp" then
-        ModifiersHeld[e.Key] = (e.Event == "KeyDown")
+        ModifiersHeld[key] = (e.Event == "KeyDown")
     end
     if e.Repeat == false and e.Event == "KeyDown" then
-        local key = tostring(e.Key)
         local keybindingPressed = false
-        if isKeybindingPressed(e, ModToggleHotkey) then
-            postModToggle()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, ModeToggleHotkey) then
-            postModeToggle()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, CompanionAIToggleHotkey) then
-            postCompanionAIToggle()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, QueueCompanionAIActionsHotkey) then
-            postQueueCompanionAIActions()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, FullAutoToggleHotkey) then
-            postFullAutoToggle()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, PauseToggleHotkey) then
-            local mods = {}
-            if e.Modifiers then
-                for k, v in pairs(e.Modifiers) do
-                    -- Handle both array form {"LCtrl"} and hash form {LCtrl=true}
-                    if type(k) == "number" then
-                        table.insert(mods, tostring(v))
-                    elseif v then
-                        table.insert(mods, tostring(k))
-                    end
-                end
-            end
-            postPauseToggle(string.format("kbd e.Key=%s e.Modifiers=[%s] e.Event=%s e.Repeat=%s",
-                tostring(e.Key), table.concat(mods, ","), tostring(e.Event), tostring(e.Repeat)))
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, TargetCloserEnemyHotkey) then
-            postTargetCloserEnemy()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, TargetFartherEnemyHotkey) then
-            postTargetFartherEnemy()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, OnMeHotkey) then
-            postOnMe()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, AttackMyTargetHotkey) then
-            postAttackMyTarget()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, AttackMoveHotkey) then
-            postAttackMove()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, MovePartyHotkey) then
-            postMoveParty()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, RequestHealHotkey) then
-            postRequestHeal()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, ChangeTacticsHotkey) then
-            postChangeTactics()
-            keybindingPressed = true
-        end
-        if isKeybindingPressed(e, LeaderboardToggleHotkey) then
-            if LeaderboardWindow then
-                LeaderboardWindow:Destroy()
-                LeaderboardWindow = nil
-                cellRefs.party = {}
-                cellRefs.enemy = {}
-                LoadoutsTabHandle = nil
-                LoadoutsContentHandle = nil
-            else
-                postLeaderboardToggle()
-            end
-            keybindingPressed = true
-        end
-        for actionButtonLabel, actionButtonHotkey in ipairs(ActionButtonHotkeys) do
-            if isKeybindingPressed(e, actionButtonHotkey) then
-                postActionButton(actionButtonLabel)
+        for _, hotkey in ipairs(Hotkeys) do
+            if isKeybindingPressed(e, hotkey.key) then
+                fireHotkey(hotkey, false)
                 keybindingPressed = true
             end
         end
@@ -541,100 +333,10 @@ local function onControllerButtonPressed(button)
     if button == "A" then
         postClickPosition()
     end
-    if isControllerKeybindingPressed(ControllerModToggleHotkey) then
-        postModToggle()
-        if ControllerModToggleHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerModeToggleHotkey) then
-        postModeToggle()
-        if ControllerModeToggleHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerCompanionAIToggleHotkey) then
-        postCompanionAIToggle()
-        if ControllerCompanionAIToggleHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerQueueCompanionAIActionsHotkey) then
-        postQueueCompanionAIActions()
-        if ControllerQueueCompanionAIActionsHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerFullAutoToggleHotkey) then
-        postFullAutoToggle()
-        if ControllerFullAutoToggleHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerPauseToggleHotkey) then
-        postPauseToggle("controller " .. tostring(ControllerPauseToggleHotkey[1] or "?"))
-        if ControllerPauseToggleHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerTargetCloserEnemyHotkey) then
-        postTargetCloserEnemy()
-        if ControllerTargetCloserEnemyHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerTargetFartherEnemyHotkey) then
-        postTargetFartherEnemy()
-        if ControllerTargetFartherEnemyHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerOnMeHotkey) then
-        postOnMe()
-        if ControllerOnMeHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerAttackMyTargetHotkey) then
-        postAttackMyTarget()
-        if ControllerAttackMyTargetHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerAttackMoveHotkey) then
-        postAttackMove()
-        if ControllerAttackMoveHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerMovePartyHotkey) then
-        postMoveParty()
-        if ControllerMovePartyHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerRequestHealHotkey) then
-        postRequestHeal()
-        if ControllerRequestHealHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerChangeTacticsHotkey) then
-        postChangeTactics()
-        if ControllerChangeTacticsHotkeyOverride then
-            override = true
-        end
-    end
-    if isControllerKeybindingPressed(ControllerLeaderboardToggleHotkey) then
-        postLeaderboardToggle()
-        if ControllerLeaderboardToggleHotkeyOverride then
-            override = true
-        end
-    end
-    for actionButtonLabel, controllerActionButtonHotkey in ipairs(ControllerActionButtonHotkeys) do
-        if isControllerKeybindingPressed(controllerActionButtonHotkey) then
-            postControllerActionButton(actionButtonLabel)
-            if ControllerActionButtonHotkeysOverride[actionButtonLabel] then
+    for _, hotkey in ipairs(Hotkeys) do
+        if isControllerKeybindingPressed(hotkey.pad) then
+            fireHotkey(hotkey, true)
+            if hotkey.padOverride then
                 override = true
             end
         end
@@ -1216,148 +918,8 @@ local function onNetMessage(data)
 end
 
 local function onMCMSettingSaved(payload)
-    if not payload or payload.modUUID ~= ModuleUUID or not payload.settingId then
-        return
-    end
-    if payload.settingId == "mod_toggle_hotkey" then
-        ModToggleHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "mode_toggle_hotkey" then
-        ModeToggleHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "companion_ai_toggle_hotkey" then
-        CompanionAIToggleHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "queue_companion_ai_actions_hotkey" then
-        QueueCompanionAIActionsHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "full_auto_toggle_hotkey" then
-        FullAutoToggleHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "leaderboard_toggle_hotkey" then
-        LeaderboardToggleHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "pause_toggle_hotkey" then
-        PauseToggleHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "target_closer_enemy_hotkey" then
-        TargetCloserEnemyHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "target_farther_enemy_hotkey" then
-        TargetFartherEnemyHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "on_me_hotkey" then
-        OnMeHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "attack_my_target_hotkey" then
-        AttackMyTargetHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "attack_move_hotkey" then
-        AttackMoveHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "move_party_hotkey" then
-        MovePartyHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "move_party_chord_enabled" then
-        MovePartyChordEnabled = payload.value
-    elseif payload.settingId == "request_heal_hotkey" then
-        RequestHealHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "change_tactics_hotkey" then
-        ChangeTacticsHotkey = {ScanCode = payload.value.ScanCode, Modifier = payload.value.Modifier}
-    elseif payload.settingId == "controller_mod_toggle_hotkey" then
-        ControllerModToggleHotkey[1] = payload.value
-    elseif payload.settingId == "controller_mod_toggle_hotkey_2" then
-        ControllerModToggleHotkey[2] = payload.value
-    elseif payload.settingId == "controller_mode_toggle_hotkey" then
-        ControllerModeToggleHotkey[1] = payload.value
-    elseif payload.settingId == "controller_mode_toggle_hotkey_2" then
-        ControllerModeToggleHotkey[2] = payload.value
-    elseif payload.settingId == "controller_companion_ai_toggle_hotkey" then
-        ControllerCompanionAIToggleHotkey[1] = payload.value
-    elseif payload.settingId == "controller_companion_ai_toggle_hotkey_2" then
-        ControllerCompanionAIToggleHotkey[2] = payload.value
-    elseif payload.settingId == "controller_queue_companion_ai_actions_hotkey" then
-        ControllerQueueCompanionAIActionsHotkey[1] = payload.value
-    elseif payload.settingId == "controller_queue_companion_ai_actions_hotkey_2" then
-        ControllerQueueCompanionAIActionsHotkey[2] = payload.value
-    elseif payload.settingId == "controller_full_auto_toggle_hotkey" then
-        ControllerFullAutoToggleHotkey[1] = payload.value
-    elseif payload.settingId == "controller_full_auto_toggle_hotkey_2" then
-        ControllerFullAutoToggleHotkey[2] = payload.value
-    elseif payload.settingId == "controller_pause_toggle_hotkey" then
-        ControllerPauseToggleHotkey[1] = payload.value
-    elseif payload.settingId == "controller_pause_toggle_hotkey_2" then
-        ControllerPauseToggleHotkey[2] = payload.value
-    elseif payload.settingId == "controller_target_closer_enemy_hotkey" then
-        ControllerTargetCloserEnemyHotkey[1] = payload.value
-    elseif payload.settingId == "controller_target_closer_enemy_hotkey_2" then
-        ControllerTargetCloserEnemyHotkey[2] = payload.value
-    elseif payload.settingId == "controller_target_farther_enemy_hotkey" then
-        ControllerTargetFartherEnemyHotkey[1] = payload.value
-    elseif payload.settingId == "controller_target_farther_enemy_hotkey_2" then
-        ControllerTargetFartherEnemyHotkey[2] = payload.value
-    elseif payload.settingId == "controller_on_me_hotkey" then
-        ControllerOnMeHotkey[1] = payload.value
-    elseif payload.settingId == "controller_on_me_hotkey_2" then
-        ControllerOnMeHotkey[2] = payload.value
-    elseif payload.settingId == "controller_attack_my_target_hotkey" then
-        ControllerAttackMyTargetHotkey[1] = payload.value
-    elseif payload.settingId == "controller_attack_my_target_hotkey_2" then
-        ControllerAttackMyTargetHotkey[2] = payload.value
-    elseif payload.settingId == "controller_attack_move_hotkey" then
-        ControllerAttackMoveHotkey[1] = payload.value
-    elseif payload.settingId == "controller_attack_move_hotkey_2" then
-        ControllerAttackMoveHotkey[2] = payload.value
-    elseif payload.settingId == "controller_move_party_hotkey" then
-        ControllerMovePartyHotkey[1] = payload.value
-    elseif payload.settingId == "controller_move_party_hotkey_2" then
-        ControllerMovePartyHotkey[2] = payload.value
-    elseif payload.settingId == "controller_request_heal_hotkey" then
-        ControllerRequestHealHotkey[1] = payload.value
-    elseif payload.settingId == "controller_request_heal_hotkey_2" then
-        ControllerRequestHealHotkey[2] = payload.value
-    elseif payload.settingId == "controller_change_tactics_hotkey" then
-        ControllerChangeTacticsHotkey[1] = payload.value
-    elseif payload.settingId == "controller_change_tactics_hotkey_2" then
-        ControllerChangeTacticsHotkey[2] = payload.value
-    elseif payload.settingId == "controller_leaderboard_toggle_hotkey" then
-        ControllerLeaderboardToggleHotkey[1] = payload.value
-    elseif payload.settingId == "controller_leaderboard_toggle_hotkey_2" then
-        ControllerLeaderboardToggleHotkey[2] = payload.value
-    elseif payload.settingId == "controller_mod_toggle_hotkey_override" then
-        ControllerModToggleHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_mode_toggle_hotkey_override" then
-        ControllerModeToggleHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_companion_ai_toggle_hotkey_override" then
-        ControllerCompanionAIToggleHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_queue_companion_ai_actions_hotkey_override" then
-        ControllerQueueCompanionAIActionsHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_full_auto_toggle_hotkey_override" then
-        ControllerFullAutoToggleHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_pause_toggle_hotkey_override" then
-        ControllerPauseToggleHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_target_closer_enemy_hotkey_override" then
-        ControllerTargetCloserEnemyHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_target_farther_enemy_hotkey_override" then
-        ControllerTargetFartherEnemyHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_on_me_hotkey_override" then
-        ControllerOnMeHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_attack_my_target_hotkey_override" then
-        ControllerAttackMyTargetHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_attack_move_hotkey_override" then
-        ControllerAttackMoveHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_move_party_hotkey_override" then
-        ControllerMovePartyHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_request_heal_hotkey_override" then
-        ControllerRequestHealHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_change_tactics_hotkey_override" then
-        ControllerChangeTacticsHotkeyOverride = payload.value
-    elseif payload.settingId == "controller_leaderboard_toggle_hotkey_override" then
-        ControllerLeaderboardToggleHotkeyOverride = payload.value
-    elseif payload.settingId:find("controller_action_") ~= nil then
-        for actionButtonLabel, controllerActionButtonHotkey in ipairs(ControllerActionButtonHotkeys) do
-            if payload.settingId == "controller_action_" .. actionButtonLabel .. "_hotkey" then
-                controllerActionButtonHotkey[1] = payload.value
-            elseif payload.settingId == "controller_action_" .. actionButtonLabel .. "_hotkey_2" then
-                controllerActionButtonHotkey[2] = payload.value
-            elseif payload.settingId == "controller_action_" .. actionButtonLabel .. "_hotkey_override" then
-                ControllerActionButtonHotkeysOverride[actionButtonLabel] = payload.value
-            end
-        end
-    else
-        for actionButtonLabel, actionButtonHotkey in ipairs(ActionButtonHotkeys) do
-            if payload.settingId == "action_" .. actionButtonLabel .. "_hotkey" then
-                actionButtonHotkey.ScanCode = payload.value.ScanCode
-                actionButtonHotkey.Modifier = payload.value.Modifier
-            end
-        end
+    if payload and payload.modUUID == ModuleUUID and payload.settingId and HotkeySettings[payload.settingId] then
+        HotkeySettings[payload.settingId](payload.value)
     end
 end
 
