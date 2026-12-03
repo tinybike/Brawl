@@ -2,11 +2,19 @@ local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 local noop = Utils.noop
 local startChunk
+local advance
 local singleCharacterTurn
 local useRemainingActions
 local useExtraAttacks
-local advancePerPlayerSlotCursor
-local isCurrentPlayerTeamSlotFinished
+local advanceSlots
+
+-- A swarm "run" is one batch of enemies taking their turn together, split into chunks that go one after another.
+-- While it's going it lives in State.Session.SwarmRun:
+--   {actors = {uuid, ...}, chunks = {{[uuid] = brawler}, ...}, chunk = n, chunkTimer = handle,
+--    delays = {[uuid] = handle}, failsafes = {[uuid] = handle}, isBeforePlayer = bool}
+-- Callbacks hang on to the run they started under, so a late callback from an old run can't touch a new one.
+-- With PlayersGoTogether off, State.Session.SwarmSlots = {list = slots, cursor = n} walks the round's turn order.
+-- SwarmTurnActive and SwarmActors just mirror the current run for code outside this file.
 
 local function isExcludedFromSwarmAI(uuid)
     return (M.Osi.GetActiveArchetype(uuid) == "dragon") or M.Utils.isExcludedEnemyTier(uuid)
@@ -30,82 +38,128 @@ local function getChunkTimeout(swarmActors)
     return math.floor(State.Settings.SwarmTurnTimeout*1000)
 end
 
-local function cancelActionTimers(swarmActors)
-    debugPrint("cancelActionTimers", swarmActors)
-    if swarmActors then debugDump(swarmActors) end
-    if State.Settings.TurnBasedSwarmMode and State.Session.ActionSequenceFailsafeTimer and next(State.Session.ActionSequenceFailsafeTimer) then
-        if swarmActors then
-            for _, uuid in ipairs(swarmActors) do
-                local failsafe = State.Session.ActionSequenceFailsafeTimer[uuid]
-                if failsafe and failsafe.timer then
-                    Ext.Timer.Cancel(failsafe.timer)
-                    failsafe.timer = nil
-                end
-                State.Session.ActionsInProgress[uuid] = {}
-            end
-        else
-            for uuid, failsafe in pairs(State.Session.ActionSequenceFailsafeTimer) do
-                if failsafe.timer then
-                    Ext.Timer.Cancel(failsafe.timer)
-                    failsafe.timer = nil
-                end
-            end
-            State.Session.ActionsInProgress = {}
+local function cancelActionSequenceFailsafeTimer(uuid)
+    local failsafe = State.Session.ActionSequenceFailsafeTimer[uuid]
+    if failsafe then
+        if failsafe.timer then
+            Ext.Timer.Cancel(failsafe.timer)
         end
+        State.Session.ActionSequenceFailsafeTimer[uuid] = nil
+    end
+end
+
+local function cancelActionTimers(swarmActors)
+    if not State.Settings.TurnBasedSwarmMode then
+        return
+    end
+    debugPrint("cancelActionTimers", swarmActors)
+    if swarmActors then
+        for _, uuid in ipairs(swarmActors) do
+            cancelActionSequenceFailsafeTimer(uuid)
+            State.Session.ActionsInProgress[uuid] = {}
+        end
+    else
+        for _, failsafe in pairs(State.Session.ActionSequenceFailsafeTimer) do
+            if failsafe.timer then
+                Ext.Timer.Cancel(failsafe.timer)
+            end
+        end
+        State.Session.ActionSequenceFailsafeTimer = {}
+        State.Session.ActionsInProgress = {}
+    end
+end
+
+local function clearRunTimers(run, uuid)
+    if run.delays[uuid] then
+        Ext.Timer.Cancel(run.delays[uuid])
+        run.delays[uuid] = nil
+    end
+    if run.failsafes[uuid] then
+        Ext.Timer.Cancel(run.failsafes[uuid])
+        run.failsafes[uuid] = nil
+    end
+end
+
+local function stopRunTimers(run)
+    if run.chunkTimer then
+        Ext.Timer.Cancel(run.chunkTimer)
+        run.chunkTimer = nil
+    end
+    for _, timer in pairs(run.delays) do
+        Ext.Timer.Cancel(timer)
+    end
+    for _, timer in pairs(run.failsafes) do
+        Ext.Timer.Cancel(timer)
+    end
+    run.delays = {}
+    run.failsafes = {}
+end
+
+-- tear a run down without moving on to whatever comes next
+local function stopRun(run)
+    stopRunTimers(run)
+    cancelActionTimers(run.actors)
+    for _, uuid in ipairs(run.actors) do
+        Movement.clearActiveMovements(uuid)
+    end
+    if State.Session.SwarmRun == run then
+        State.Session.SwarmRun = nil
+        State.Session.SwarmTurnActive = false
+        State.Session.SwarmActors = nil
     end
 end
 
 local function cancelTimers(swarmActors)
-    debugPrint("cancelTimers", swarmActors)
-    if swarmActors then debugDump(swarmActors) end
-    if State.Settings.TurnBasedSwarmMode then
-        if State.Session.CurrentChunkTimer ~= nil then
-            Ext.Timer.Cancel(State.Session.CurrentChunkTimer)
-            State.Session.CurrentChunkTimer = nil
+    if not State.Settings.TurnBasedSwarmMode then
+        return
+    end
+    local run = State.Session.SwarmRun
+    if run then
+        if swarmActors then
+            stopRunTimers(run)
+        else
+            stopRun(run)
         end
-        cancelActionTimers(swarmActors)
-        if State.Session.EnemyTurnFailsafeTimer then
-            for uuid, timer in pairs(State.Session.EnemyTurnFailsafeTimer) do
-                Ext.Timer.Cancel(timer)
-            end
-            State.Session.EnemyTurnFailsafeTimer = {}
+    end
+    cancelActionTimers(swarmActors)
+end
+
+local function setTimersPaused(paused)
+    if not State.Settings.TurnBasedSwarmMode then
+        return
+    end
+    local apply = paused and Ext.Timer.Pause or Ext.Timer.Resume
+    local run = State.Session.SwarmRun
+    if run then
+        if run.chunkTimer then
+            apply(run.chunkTimer)
         end
-        if State.Session.SwarmBrawlerIndexDelay then
-            for uuid, timer in pairs(State.Session.SwarmBrawlerIndexDelay) do
-                Ext.Timer.Cancel(timer)
-            end
-            State.Session.SwarmBrawlerIndexDelay = {}
+        -- the stagger and per-enemy failsafe count down too, a reaction prompt shouldn't eat them
+        for _, timer in pairs(run.delays) do
+            apply(timer)
+        end
+        for _, timer in pairs(run.failsafes) do
+            apply(timer)
+        end
+    end
+    for _, failsafe in pairs(State.Session.ActionSequenceFailsafeTimer) do
+        if failsafe.timer then
+            apply(failsafe.timer)
         end
     end
 end
 
 local function resumeTimers()
-    if State.Settings.TurnBasedSwarmMode then
-        if State.Session.CurrentChunkTimer ~= nil then
-            Ext.Timer.Resume(State.Session.CurrentChunkTimer)
-        end
-        if State.Session.ActionSequenceFailsafeTimer and next(State.Session.ActionSequenceFailsafeTimer) then
-            for _, failsafe in pairs(State.Session.ActionSequenceFailsafeTimer) do
-                if failsafe.timer then
-                    Ext.Timer.Resume(failsafe.timer)
-                end
-            end
-        end
-    end
+    setTimersPaused(false)
 end
 
 local function pauseTimers()
-    if State.Settings.TurnBasedSwarmMode then
-        if State.Session.CurrentChunkTimer ~= nil then
-            Ext.Timer.Pause(State.Session.CurrentChunkTimer)
-        end
-        if State.Session.ActionSequenceFailsafeTimer and next(State.Session.ActionSequenceFailsafeTimer) then
-            for _, failsafe in pairs(State.Session.ActionSequenceFailsafeTimer) do
-                if failsafe.timer then
-                    Ext.Timer.Pause(failsafe.timer)
-                end
-            end
-        end
+    setTimersPaused(true)
+end
+
+local function resetChunkState()
+    if State.Session.SwarmRun then
+        stopRun(State.Session.SwarmRun)
     end
 end
 
@@ -119,7 +173,7 @@ local function setTurnComplete(uuid)
     if M.Osi.IsPartyMember(uuid, 1) == 1 or not M.Utils.isActiveCombatTurn(uuid) then
         local entity = Ext.Entity.Get(uuid)
         if entity and entity.TurnBased then
-            debugPrint(M.Utils.getDisplayName(uuid), "Setting turn complete", uuid)
+            debugPrint("Setting turn complete", uuid)
             entity.TurnBased.RequestedEndTurn = true
             if M.Osi.IsPartyMember(uuid, 1) == 0 then
                 entity.TurnBased.HadTurnInCombat = true
@@ -129,13 +183,12 @@ local function setTurnComplete(uuid)
             entity:Replicate("TurnBased")
         end
     else
-        debugPrint(M.Utils.getDisplayName(uuid), "Larian controlling, skipping TurnBased flags", uuid)
+        debugPrint("Larian controlling, skipping TurnBased flags", uuid)
     end
     if M.Osi.IsPartyMember(uuid, 1) == 0 then
         State.Session.SwarmTurnComplete[uuid] = true
-        if State.Session.SwarmBrawlerIndexDelay[uuid] ~= nil then
-            Ext.Timer.Cancel(State.Session.SwarmBrawlerIndexDelay[uuid])
-            State.Session.SwarmBrawlerIndexDelay[uuid] = nil
+        if State.Session.SwarmRun then
+            clearRunTimers(State.Session.SwarmRun, uuid)
         end
     end
     cancelActionTimers({uuid})
@@ -144,7 +197,7 @@ end
 local function unsetTurnComplete(uuid)
     local entity = Ext.Entity.Get(uuid)
     if entity and entity.TurnBased then
-        debugPrint(M.Utils.getDisplayName(uuid), "Unsetting turn complete", uuid)
+        debugPrint("Unsetting turn complete", uuid)
         entity.TurnBased.RequestedEndTurn = false
         entity.TurnBased.HadTurnInCombat = false
         entity.TurnBased.TurnActionsCompleted = false
@@ -189,25 +242,17 @@ local function getEnemyList(isBeforePlayer)
             end
         end
     end
-    debugPrint("got enemy list", isBeforePlayer)
-    for i, uuid in ipairs(enemyList) do
-        debugPrint(i, uuid, M.Utils.getDisplayName(uuid))
+    if Constants.DEBUG_LOGGING then
+        debugPrint("got enemy list", isBeforePlayer)
+        for i, uuid in ipairs(enemyList) do
+            debugPrint(i, uuid, M.Utils.getDisplayName(uuid))
+        end
+        debugPrint("got excluded enemy list", isBeforePlayer)
+        for i, uuid in ipairs(excludedEnemyList) do
+            debugPrint(i, uuid, M.Utils.getDisplayName(uuid))
+        end
     end
-    debugPrint("got excluded enemy list", isBeforePlayer)
-    for i, uuid in ipairs(excludedEnemyList) do
-        debugPrint(i, uuid, M.Utils.getDisplayName(uuid))
-    end
-    -- debugDump(enemyList)
     return enemyList, excludedEnemyList
-end
-
-local function resetChunkState()
-    State.Session.ChunkInProgress = nil
-    State.Session.CurrentChunkIndex = nil
-    if State.Session.CurrentChunkTimer then
-        Ext.Timer.Cancel(State.Session.CurrentChunkTimer)
-        State.Session.CurrentChunkTimer = nil
-    end
 end
 
 local function setAllPlayerTurnsComplete()
@@ -217,18 +262,6 @@ local function setAllPlayerTurnsComplete()
     end
 end
 
-local function setAllEnemyTurnsComplete()
-    debugPrint("setAllEnemyTurnsComplete")
-    if State.Session.SwarmTurnActive then
-        for uuid, _ in pairs(M.Roster.getBrawlers()) do
-            if M.Osi.IsPartyMember(uuid, 1) == 0 then
-                setTurnComplete(uuid)
-            end
-        end
-    end
-    resetChunkState()
-end
-
 local function unsetAllEnemyTurnsComplete()
     debugPrint("unsetAllEnemyTurnsComplete")
     for uuid, _ in pairs(M.Roster.getBrawlers()) do
@@ -236,15 +269,6 @@ local function unsetAllEnemyTurnsComplete()
             unsetTurnComplete(uuid)
         end
     end
-    resetChunkState()
-end
-
-local function setEnemyTurnsComplete(uuids)
-    debugPrint("setEnemyTurnsComplete")
-    for _, uuid in ipairs(uuids) do
-        setTurnComplete(uuid)
-    end
-    resetChunkState()
 end
 
 local function unsetEnemyTurnsComplete(uuids)
@@ -252,56 +276,29 @@ local function unsetEnemyTurnsComplete(uuids)
     for _, uuid in ipairs(uuids) do
         unsetTurnComplete(uuid)
     end
-    resetChunkState()
 end
 
-
--- Skip dead entries: a corpse never fires TurnEnded, so its SwarmTurnComplete=false would stall the swarm.
-local function checkSwarmTurnComplete(swarmActors)
-    if swarmActors then
-        for _, uuid in ipairs(swarmActors) do
-            if not State.Session.SwarmTurnComplete[uuid] and Osi.IsDead(uuid) == 0 then
-                debugPrint(M.Utils.getDisplayName(uuid), "swarm turn not complete", uuid)
-                return false
-            end
+-- Dead counts as done: a corpse never fires TurnEnded, so waiting on it would stall the swarm.
+local function isChunkDone(chunk)
+    for uuid in pairs(chunk) do
+        if not State.Session.SwarmTurnComplete[uuid] and Osi.IsDead(uuid) == 0 then
+            return false
         end
     end
     return true
 end
 
-local function resetSwarmTurnComplete(swarmActors)
-    debugPrint("resetSwarmTurnComplete", swarmActors)
-    if swarmActors then
-        for _, uuid in ipairs(swarmActors) do
-            debugPrint(M.Utils.getDisplayName(uuid), "resetSwarmTurnComplete", uuid)
-            -- local entity = Ext.Entity.Get(uuid)
-            -- if entity and entity.TurnBased and not entity.TurnBased.HadTurnInCombat then
-            --     setTurnComplete(uuid)
-            -- end
-            State.Session.SwarmTurnComplete[uuid] = false
-        end
+local function finishRun(run)
+    debugPrint("swarm run finished", #run.actors)
+    for _, uuid in ipairs(run.actors) do
+        State.Session.SwarmTurnComplete[uuid] = false
+        -- so nothing they still had queued fires during the player turn
+        Utils.clearOsirisQueue(uuid)
     end
-    -- NB: all timers? or just action?
-    cancelTimers(swarmActors)
-    -- Clear any pending movements and actions so they don't fire during the player turn
-    if swarmActors then
-        for _, uuid in ipairs(swarmActors) do
-            Utils.clearOsirisQueue(uuid)
-        end
-    end
-    -- Cancel active movement timers
-    for eventUuid, activeMovement in pairs(State.Session.ActiveMovements) do
-        if activeMovement.timer and activeMovement.timer.handle then
-            Ext.Timer.Cancel(activeMovement.timer.handle)
-        end
-    end
-    State.Session.ActiveMovements = {}
-    State.Session.ActionsInProgress = {}
-    State.Session.SwarmTurnActive = false
-    State.Session.SwarmActors = nil
-    if State.Session.SwarmCurrentRoundMode == false and advancePerPlayerSlotCursor then
-        advancePerPlayerSlotCursor()
-    elseif State.Session.SwarmCurrentRoundMode == true and State.Session.SwarmTurnIsBeforePlayer == false then
+    stopRun(run)
+    if State.Session.SwarmCurrentRoundMode == false then
+        advanceSlots()
+    elseif State.Session.SwarmCurrentRoundMode == true and run.isBeforePlayer == false then
         -- True->false transition: restore naturals at end-of-round so engine sees them for next round's Groups.
         if not State.Settings.PlayersGoTogether then
             TurnOrder.restoreNaturalInitiative()
@@ -309,102 +306,77 @@ local function resetSwarmTurnComplete(swarmActors)
     end
 end
 
-local function isChunkDone(chunkIndex)
-    local chunk = State.Session.BrawlerChunks and State.Session.BrawlerChunks[chunkIndex]
-    if not chunk then
-        debugPrint("error, chunk not found", chunkIndex)
-        debugDump(State.Session.BrawlerChunks)
-        return true
+-- The one place a run moves forward: next chunk once the current one is done, finish once out of chunks.
+advance = function (run)
+    if State.Session.SwarmRun ~= run then
+        return
     end
-    for uuid in pairs(chunk) do
-        if not State.Session.SwarmTurnComplete[uuid] then
-            return false
+    while run.chunks[run.chunk] and isChunkDone(run.chunks[run.chunk]) do
+        startChunk(run, run.chunk + 1)
+    end
+    if not run.chunks[run.chunk] then
+        finishRun(run)
+    end
+end
+
+local function completeFor(run, uuid)
+    if State.Session.SwarmRun ~= run then
+        return
+    end
+    if not M.Swarm.isControlledByDefaultAI(uuid) then
+        if M.Osi.IsPartyMember(uuid, 1) == 0 then
+            State.Session.SwarmTurnComplete[uuid] = true
         end
+        clearRunTimers(run, uuid)
+        cancelActionTimers({uuid})
     end
-    return true
+    advance(run)
 end
 
 local function completeSwarmTurn(uuid, swarmActors)
-    if State.Session.SwarmTurnActive then
-        if not M.Swarm.isControlledByDefaultAI(uuid) then
-            if M.Osi.IsPartyMember(uuid, 1) == 0 then
-                State.Session.SwarmTurnComplete[uuid] = true
-                if State.Session.SwarmBrawlerIndexDelay[uuid] ~= nil then
-                    Ext.Timer.Cancel(State.Session.SwarmBrawlerIndexDelay[uuid])
-                    State.Session.SwarmBrawlerIndexDelay[uuid] = nil
-                end
-            end
-            cancelActionTimers({uuid})
-            if State.Session.EnemyTurnFailsafeTimer and State.Session.EnemyTurnFailsafeTimer[uuid] then
-                Ext.Timer.Cancel(State.Session.EnemyTurnFailsafeTimer[uuid])
-                State.Session.EnemyTurnFailsafeTimer[uuid] = nil
-            end
-        end
-        local chunkIndex = State.Session.CurrentChunkIndex or 1
-        debugPrint(M.Utils.getDisplayName(uuid), "completeSwarmTurn", chunkIndex, State.Session.ChunkInProgress, State.Session.CurrentChunkIndex)
-        local chunkDone = isChunkDone(chunkIndex)
-        debugPrint("chunkDone?", chunkDone)
-        if chunkIndex and chunkDone then
-            if State.Session.ChunkInProgress == chunkIndex then
-                State.Session.ChunkInProgress = nil
-                if State.Session.CurrentChunkTimer then
-                    Ext.Timer.Cancel(State.Session.CurrentChunkTimer)
-                    State.Session.CurrentChunkTimer = nil
-                end
-                debugPrint("completeSwarmTurn advance to next chunk", chunkIndex + 1, #swarmActors)
-                startChunk(chunkIndex + 1, swarmActors)
-            end
-        end
-        debugPrint(M.Utils.getDisplayName(uuid), "completeSwarmTurn", uuid)
-        if checkSwarmTurnComplete(swarmActors) then
-            resetSwarmTurnComplete(swarmActors)
-        end
+    if State.Session.SwarmRun then
+        completeFor(State.Session.SwarmRun, uuid)
     end
 end
 
-local function forceCompleteChunk(chunkIndex, swarmActors)
-    for uuid in pairs(State.Session.BrawlerChunks[chunkIndex]) do
-        if not State.Session.SwarmTurnComplete[uuid] then
-            completeSwarmTurn(uuid, swarmActors)
-        end
+startChunk = function (run, index)
+    if run.chunkTimer then
+        Ext.Timer.Cancel(run.chunkTimer)
+        run.chunkTimer = nil
     end
-end
-
-startChunk = function (chunkIndex, swarmActors)
-    if State.Session.ChunkInProgress ~= chunkIndex then
-        State.Session.ChunkInProgress = chunkIndex
-        local chunk = State.Session.BrawlerChunks[chunkIndex]
-        if not chunk then
-            State.Session.ChunkInProgress = nil
+    run.chunk = index
+    local chunk = run.chunks[index]
+    if not chunk then
+        return
+    end
+    debugPrint("startChunk", index)
+    local idx = 0
+    for uuid, brawler in pairs(chunk) do
+        State.Session.SwarmTurnComplete[uuid] = false
+        singleCharacterTurn(run, brawler, idx)
+        idx = idx + 1
+    end
+    run.chunkTimer = Ext.Timer.WaitFor(getChunkTimeout(run.actors), function ()
+        run.chunkTimer = nil
+        if State.Session.SwarmRun ~= run or run.chunk ~= index then
             return
         end
-        debugPrint("startChunk", chunkIndex, State.Session.ChunkInProgress)
-        State.Session.CurrentChunkIndex = chunkIndex
-        if State.Session.CurrentChunkTimer then
-            Ext.Timer.Cancel(State.Session.CurrentChunkTimer)
-            State.Session.CurrentChunkTimer = nil
-        end
-        local idx = 0
-        for uuid, brawler in pairs(chunk) do
-            State.Session.SwarmTurnComplete[uuid] = false
-            if State.Session.SwarmTurnActive then
-                singleCharacterTurn(brawler, idx, swarmActors)
-                idx = idx + 1
+        debugPrint("chunk timer expired", index)
+        for uuid in pairs(chunk) do
+            if not State.Session.SwarmTurnComplete[uuid] then
+                if not M.Swarm.isControlledByDefaultAI(uuid) then
+                    clearRunTimers(run, uuid)
+                    cancelActionTimers({uuid})
+                end
+                State.Session.SwarmTurnComplete[uuid] = true
             end
         end
-        State.Session.CurrentChunkTimer = Ext.Timer.WaitFor(getChunkTimeout(swarmActors), function ()
-            debugPrint("chunk timer expired", State.Session.ChunkInProgress, chunkIndex)
-            if State.Session.ChunkInProgress == chunkIndex then
-                State.Session.ChunkInProgress = nil
-                forceCompleteChunk(chunkIndex, swarmActors)
-                startChunk(chunkIndex + 1, swarmActors)
-            end
-        end)
-    end
+        advance(run)
+    end)
 end
 
-local function terminateActionSequence(uuid, swarmTurnActiveInitial, swarmActors, callback)
-    if swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
+local function terminateActionSequence(uuid, run, swarmActors, callback)
+    if run and State.Session.SwarmRun ~= run then
         return callback(uuid, swarmActors)
     end
     if M.Osi.IsPartyMember(uuid, 1) == 1 or not M.Swarm.isControlledByDefaultAI(uuid) then
@@ -413,37 +385,29 @@ local function terminateActionSequence(uuid, swarmTurnActiveInitial, swarmActors
     callback(uuid, swarmActors)
 end
 
-local function cancelActionSequenceFailsafeTimer(uuid)
-    if State.Session.ActionSequenceFailsafeTimer and State.Session.ActionSequenceFailsafeTimer[uuid] and State.Session.ActionSequenceFailsafeTimer[uuid].timer then
-        Ext.Timer.Cancel(State.Session.ActionSequenceFailsafeTimer[uuid].timer)
-        State.Session.ActionSequenceFailsafeTimer[uuid].timer = nil
-    end
-end
-
-local function startActionSequenceFailsafeTimer(brawler, request, swarmTurnActiveInitial, swarmActors, callback, count)
+-- run is the swarm run the action belongs to (false/nil outside of one)
+local function startActionSequenceFailsafeTimer(brawler, request, run, swarmActors, callback, count)
     count = count or 0
     local uuid = brawler.uuid
-    debugPrint(brawler.displayName, "startActionSequenceFailsafeTimer", request.Spell.Prototype, swarmTurnActiveInitial, count)
-    local isRetry = false
+    debugPrint(brawler.displayName, "startActionSequenceFailsafeTimer", request.Spell.Prototype, count)
+    -- a timeout on an ordinary action ends the turn, only one we were already retrying gets another go
+    local isRetry = count > 0
     local currentCombatRound = M.TurnOrder.getCurrentCombatRound()
-    if State.Session.ActionSequenceFailsafeTimer[uuid] then
-        cancelActionSequenceFailsafeTimer(uuid)
-        isRetry = true
-    end
+    cancelActionSequenceFailsafeTimer(uuid)
     State.Session.ActionSequenceFailsafeTimer[uuid] = {}
     State.Session.ActionSequenceFailsafeTimer[uuid].timer = Ext.Timer.WaitFor(Constants.ACTION_MAX_TIME, function ()
-        debugPrint(brawler.displayName, "failsafe timer expired for", swarmTurnActiveInitial, request.Spell.Prototype)
+        debugPrint(brawler.displayName, "failsafe timer expired for", request.Spell.Prototype)
         State.Session.ActionSequenceFailsafeTimer[uuid] = nil
-        if swarmTurnActiveInitial and not State.Session.SwarmTurnActive then
+        if run and State.Session.SwarmRun ~= run then
             return callback(uuid)
         end
         if Actions.getActionInProgress(uuid, request.RequestGuid) and currentCombatRound == M.TurnOrder.getCurrentCombatRound() then
             debugPrint(brawler.displayName, "action timed out", request.Spell.Prototype, isRetry)
             Actions.removeActionInProgress(uuid, request.RequestGuid)
             if not isRetry then
-                return terminateActionSequence(uuid, swarmTurnActiveInitial, swarmActors, callback)
+                return terminateActionSequence(uuid, run, swarmActors, callback)
             end
-            useRemainingActions(brawler, swarmTurnActiveInitial, swarmActors, callback, count + 1)
+            useRemainingActions(brawler, run, swarmActors, callback, count + 1)
         end
     end)
 end
@@ -451,17 +415,17 @@ end
 local function requestedEndTurn(uuid)
     local entity = Ext.Entity.Get(uuid)
     if entity and entity.TurnBased then
-        debugPrint("Requested end turn?", M.Utils.getDisplayName(uuid), entity.TurnBased.RequestedEndTurn)
+        debugPrint("Requested end turn?", uuid, entity.TurnBased.RequestedEndTurn)
         return entity.TurnBased.RequestedEndTurn
     end
     return false
 end
 
-useRemainingActions = function (brawler, swarmTurnActiveInitial, swarmActors, callback, count)
+useRemainingActions = function (brawler, run, swarmActors, callback, count)
     callback = callback or noop
     if brawler and brawler.uuid then
-        if swarmTurnActiveInitial then
-            if not State.Session.SwarmTurnActive then
+        if run then
+            if State.Session.SwarmRun ~= run then
                 debugPrint(brawler.displayName, "swarm turn global timed out")
                 return callback(brawler.uuid, swarmActors)
             elseif M.Swarm.isControlledByDefaultAI(brawler.uuid) then
@@ -476,7 +440,7 @@ useRemainingActions = function (brawler, swarmTurnActiveInitial, swarmActors, ca
         count = count or 0
         local numActions = Resources.getActionPointsRemaining(brawler.uuid)
         local numBonusActions = Resources.getBonusActionPointsRemaining(brawler.uuid)
-        debugPrint(brawler.displayName, "useRemainingActions", count, numActions, numBonusActions, swarmTurnActiveInitial, swarmActors)
+        debugPrint(brawler.displayName, "useRemainingActions", count, numActions, numBonusActions, run ~= nil)
         if (numActions == 0 and numBonusActions == 0) or count > Constants.ACTION_ATTEMPT_LIMIT then
             if count > Constants.ACTION_ATTEMPT_LIMIT then
                 debugPrint(brawler.displayName, count, "counter limit reached, what happened here??")
@@ -492,7 +456,7 @@ useRemainingActions = function (brawler, swarmTurnActiveInitial, swarmActors, ca
                 if requestedEndTurn(brawler.uuid) then
                     return callback(brawler.uuid, swarmActors)
                 end
-                startActionSequenceFailsafeTimer(brawler, request, swarmTurnActiveInitial, swarmActors, callback, count)
+                startActionSequenceFailsafeTimer(brawler, request, run, swarmActors, callback, count)
             end, function (spellName)
                 debugPrint(brawler.displayName, "bonus action COMPLETED", spellName)
                 cancelActionSequenceFailsafeTimer(brawler.uuid)
@@ -500,25 +464,20 @@ useRemainingActions = function (brawler, swarmTurnActiveInitial, swarmActors, ca
                     return callback(brawler.uuid, swarmActors)
                 end
                 Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-                    useRemainingActions(brawler, swarmTurnActiveInitial, swarmActors, callback, count)
+                    useRemainingActions(brawler, run, swarmActors, callback, count)
                 end)
             end, function (err)
                 debugPrint(brawler.displayName, "bonus action FAILED", err)
                 cancelActionSequenceFailsafeTimer(brawler.uuid)
-                terminateActionSequence(brawler.uuid, swarmTurnActiveInitial, swarmActors, callback)
+                terminateActionSequence(brawler.uuid, run, swarmActors, callback)
             end)
         end
-        -- if State.Session.ActionsInProgress[brawler.uuid] and next(State.Session.ActionsInProgress[brawler.uuid]) then
-        --     debugPrint(brawler.displayName)
-        --     _D(State.Session.ActionsInProgress[brawler.uuid])
-        --     error("we have a current AIP, what is this????")
-        -- end
         AI.act(brawler, false, function (request)
             debugPrint(brawler.displayName, "action SUBMITTED", request.Spell.Prototype, request.RequestGuid)
             if requestedEndTurn(brawler.uuid) then
                 return callback(brawler.uuid, swarmActors)
             end
-            startActionSequenceFailsafeTimer(brawler, request, swarmTurnActiveInitial, swarmActors, callback, count)
+            startActionSequenceFailsafeTimer(brawler, request, run, swarmActors, callback, count)
         end, function (spellName)
             debugPrint(brawler.displayName, "action COMPLETED", spellName)
             cancelActionSequenceFailsafeTimer(brawler.uuid)
@@ -529,15 +488,15 @@ useRemainingActions = function (brawler, swarmTurnActiveInitial, swarmActors, ca
             local spell = M.Spells.getSpellByName(spellName)
             if spell and spell.triggersExtraAttack and brawler.extraAttacksRemaining and brawler.extraAttacksRemaining > 0 then
                 return Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-                    useExtraAttacks(brawler, swarmTurnActiveInitial, swarmActors, function ()
+                    useExtraAttacks(brawler, run, swarmActors, function ()
                         Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-                            useRemainingActions(brawler, swarmTurnActiveInitial, swarmActors, callback, count)
+                            useRemainingActions(brawler, run, swarmActors, callback, count)
                         end)
                     end)
                 end)
             end
             Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-                useRemainingActions(brawler, swarmTurnActiveInitial, swarmActors, callback, count)
+                useRemainingActions(brawler, run, swarmActors, callback, count)
             end)
         end, function (err)
             debugPrint(brawler.displayName, "action FAILED", err)
@@ -546,11 +505,11 @@ useRemainingActions = function (brawler, swarmTurnActiveInitial, swarmActors, ca
                 return callback(brawler.uuid, swarmActors)
             end
             if Resources.getBonusActionPointsRemaining(brawler.uuid) == 0 or err == "can't find target" then
-                return terminateActionSequence(brawler.uuid, swarmTurnActiveInitial, swarmActors, callback)
+                return terminateActionSequence(brawler.uuid, run, swarmActors, callback)
             end
             -- movement failures are terminal: let Larian's AI handle these during mop-up
             if err == "interpolation" or err == "path not found" or err == "out of movement" or err == "nodes" or err == "can't move" or err == "movement timed out" then
-                return terminateActionSequence(brawler.uuid, swarmTurnActiveInitial, swarmActors, callback)
+                return terminateActionSequence(brawler.uuid, run, swarmActors, callback)
             end
             -- range/LOS failures: clear target and retry with a different one
             if type(err) == "string" and (err:find("cast failed, out of range") or err:find("cast failed, no line of sight")) then
@@ -560,12 +519,12 @@ useRemainingActions = function (brawler, swarmTurnActiveInitial, swarmActors, ca
             if tostring(err) == "Canceled" then
                 brawler.targetUuid = nil
             end
-            useRemainingActions(brawler, swarmTurnActiveInitial, swarmActors, callback, count + 1)
+            useRemainingActions(brawler, run, swarmActors, callback, count + 1)
         end)
     end
 end
 
-useExtraAttacks = function (brawler, swarmTurnActiveInitial, swarmActors, callback)
+useExtraAttacks = function (brawler, run, swarmActors, callback)
     if not brawler or not brawler.uuid or not brawler.extraAttacksRemaining or brawler.extraAttacksRemaining <= 0 then
         return callback()
     end
@@ -579,8 +538,8 @@ useExtraAttacks = function (brawler, swarmTurnActiveInitial, swarmActors, callba
     State.Session.ExtraAttackInProgress[brawler.uuid] = true
     AI.act(brawler, false, function (request)
         debugPrint(brawler.displayName, "extra attack SUBMITTED", request.Spell.Prototype, request.RequestGuid)
-        if swarmTurnActiveInitial then
-            startActionSequenceFailsafeTimer(brawler, request, swarmTurnActiveInitial, swarmActors, function (uuid, actors)
+        if run then
+            startActionSequenceFailsafeTimer(brawler, request, run, swarmActors, function (uuid, actors)
                 State.Session.ExtraAttackInProgress[brawler.uuid] = nil
                 if callback then callback() end
             end)
@@ -590,7 +549,7 @@ useExtraAttacks = function (brawler, swarmTurnActiveInitial, swarmActors, callba
         cancelActionSequenceFailsafeTimer(brawler.uuid)
         State.Session.ExtraAttackInProgress[brawler.uuid] = nil
         Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-            useExtraAttacks(brawler, swarmTurnActiveInitial, swarmActors, callback)
+            useExtraAttacks(brawler, run, swarmActors, callback)
         end)
     end, function (err)
         debugPrint(brawler.displayName, "extra attack FAILED", err)
@@ -603,76 +562,84 @@ end
 
 local function swarmAction(brawler, swarmActors)
     debugPrint(brawler.displayName, "swarmAction")
-    if State.Session.SwarmTurnActive and M.Osi.IsPartyMember(brawler.uuid, 1) == 0 then
+    local run = State.Session.SwarmRun
+    if run and M.Osi.IsPartyMember(brawler.uuid, 1) == 0 then
         brawler.extraAttacksRemaining = brawler.numExtraAttacks or 0
-        useRemainingActions(brawler, true, swarmActors, completeSwarmTurn)
+        useRemainingActions(brawler, run, run.actors, function (uuid)
+            completeFor(run, uuid)
+        end)
     elseif State.Session.QueuedCompanionAIAction[brawler.uuid] then
         useRemainingActions(brawler, false)
     end
 end
 
-singleCharacterTurn = function (brawler, brawlerIndex, swarmActors)
-    debugPrint("singleCharacterTurn", brawler.displayName, brawler.uuid, M.Utils.canAct(brawler.uuid), brawlerIndex)
-    debugPrint("remaining movement", Movement.getMovementDistanceAmount(Ext.Entity.Get(brawler.uuid)))
+singleCharacterTurn = function (run, brawler, brawlerIndex)
+    local uuid = brawler.uuid
+    debugPrint("singleCharacterTurn", brawler.displayName, uuid, brawlerIndex)
     local hostCharacterUuid = M.Osi.GetHostCharacter()
-    if M.Utils.isToT() and M.Osi.IsEnemy(brawler.uuid, hostCharacterUuid) == 0 and not M.Utils.isPlayerOrAlly(brawler.uuid) then
-        debugPrint("setting temporary hostile", brawler.displayName, brawler.uuid, hostCharacterUuid)
-        Osi.SetRelationTemporaryHostile(brawler.uuid, hostCharacterUuid)
+    if M.Utils.isToT() and M.Osi.IsEnemy(uuid, hostCharacterUuid) == 0 and not M.Utils.isPlayerOrAlly(uuid) then
+        debugPrint("setting temporary hostile", brawler.displayName, uuid, hostCharacterUuid)
+        Osi.SetRelationTemporaryHostile(uuid, hostCharacterUuid)
     end
-    if State.Session.Players[brawler.uuid] or M.State.isToTCombatHelper(brawler.uuid) or not M.Utils.canAct(brawler.uuid) then
-        debugPrint("don't take turn", brawler.uuid, brawler.displayName)
-        State.Session.SwarmTurnComplete[brawler.uuid] = true
+    if State.Session.Players[uuid] or M.State.isToTCombatHelper(uuid) or not M.Utils.canAct(uuid) then
+        debugPrint("don't take turn", uuid, brawler.displayName)
+        State.Session.SwarmTurnComplete[uuid] = true
         -- For non-acting enemies (e.g., banished) we still need to signal the engine that their turn was "processed" so it advances per-turn status durations
-        if M.Osi.IsPartyMember(brawler.uuid, 1) == 0 then
-            setTurnComplete(brawler.uuid)
+        if M.Osi.IsPartyMember(uuid, 1) == 0 then
+            setTurnComplete(uuid)
         end
         return false
     end
-    if M.Swarm.isControlledByDefaultAI(brawler.uuid) then
+    if M.Swarm.isControlledByDefaultAI(uuid) then
         debugPrint(brawler.displayName, "singleCharacterTurn, is controlled by default AI")
-        State.Session.SwarmTurnComplete[brawler.uuid] = true
+        State.Session.SwarmTurnComplete[uuid] = true
         return false
     end
-    if State.Session.SwarmTurnComplete[brawler.uuid] then
+    if State.Session.SwarmTurnComplete[uuid] then
         debugPrint(brawler.displayName, "singleCharacterTurn, swarm turn already complete")
         return false
     end
-    State.Session.SwarmBrawlerIndexDelay[brawler.uuid] = Ext.Timer.WaitFor(brawlerIndex*200, function ()
-        State.Session.SwarmBrawlerIndexDelay[brawler.uuid] = nil
-        if not State.Session.SwarmTurnActive then
-            return Swarm.Listeners.onTurnEnded(brawler.uuid)
+    run.delays[uuid] = Ext.Timer.WaitFor(brawlerIndex*200, function ()
+        run.delays[uuid] = nil
+        if State.Session.SwarmRun ~= run then
+            return
         end
-        debugPrint("initiating swarm action for brawler", brawler.displayName, brawler.uuid, brawlerIndex*200)
+        debugPrint("initiating swarm action for brawler", brawler.displayName, uuid, brawlerIndex*200)
         -- per-enemy failsafe: if this enemy's turn hasn't completed in time, force-complete them
-        State.Session.EnemyTurnFailsafeTimer = State.Session.EnemyTurnFailsafeTimer or {}
-        State.Session.EnemyTurnFailsafeTimer[brawler.uuid] = Ext.Timer.WaitFor(Constants.ENEMY_TURN_FAILSAFE_TIMEOUT, function ()
-            State.Session.EnemyTurnFailsafeTimer[brawler.uuid] = nil
-            if State.Session.SwarmTurnActive and not State.Session.SwarmTurnComplete[brawler.uuid] then
+        run.failsafes[uuid] = Ext.Timer.WaitFor(Constants.ENEMY_TURN_FAILSAFE_TIMEOUT, function ()
+            run.failsafes[uuid] = nil
+            if State.Session.SwarmRun == run and not State.Session.SwarmTurnComplete[uuid] then
                 debugPrint(brawler.displayName, "enemy turn failsafe expired, force-completing")
-                completeSwarmTurn(brawler.uuid, swarmActors)
+                completeFor(run, uuid)
             end
         end)
-        swarmAction(brawler, swarmActors)
+        swarmAction(brawler)
     end)
     return true
 end
 
-local function startEnemyTurn(swarmActors)
-    debugPrint("startEnemyTurn")
-    State.Session.BrawlerChunks = {}
+local function startEnemyTurn(swarmActors, isBeforePlayer)
+    debugPrint("startEnemyTurn", #swarmActors)
+    if State.Session.SwarmRun then
+        stopRun(State.Session.SwarmRun)
+    end
+    local run = {actors = swarmActors, chunks = {}, chunk = 0, delays = {}, failsafes = {}, isBeforePlayer = isBeforePlayer}
     local chunkIndex, brawlersInChunk = 1, 0
     for _, uuid in ipairs(swarmActors) do
-        debugPrint("chunk", chunkIndex, M.Utils.getDisplayName(uuid))
-        State.Session.BrawlerChunks[chunkIndex] = State.Session.BrawlerChunks[chunkIndex] or {}
-        State.Session.BrawlerChunks[chunkIndex][uuid] = M.Roster.getBrawlerByUuid(uuid)
+        run.chunks[chunkIndex] = run.chunks[chunkIndex] or {}
+        run.chunks[chunkIndex][uuid] = M.Roster.getBrawlerByUuid(uuid)
         brawlersInChunk = brawlersInChunk + 1
         if brawlersInChunk >= State.Settings.SwarmChunkSize then
             chunkIndex = chunkIndex + 1
             brawlersInChunk = 0
         end
     end
-    startChunk(1, swarmActors)
-    -- return chunkIndex
+    State.Session.SwarmRun = run
+    State.Session.SwarmTurnActive = true
+    State.Session.SwarmActors = swarmActors
+    startChunk(run, 1)
+    -- a chunk where nobody can act is already done, don't sit out its timer
+    advance(run)
 end
 
 -- the FIRST enemy to go uses the built-in AI and takes its turn normally, this keeps the turn open
@@ -682,7 +649,7 @@ local function startSwarmTurn(swarmActors, nonSwarmActors, isBeforePlayer)
     if M.Utils.isToT() and Mods.ToT.PersistentVars.Scenario and Mods.ToT.PersistentVars.Scenario.Round ~= nil and not State.Session.TBSMToTSkippedPrepRound then
         debugPrint("skipping ToT prep round")
         State.Session.TBSMToTSkippedPrepRound = true
-        State.Session.SwarmTurnActive = false
+        resetChunkState()
         return
     end
     if nonSwarmActors and next(nonSwarmActors) then
@@ -690,14 +657,8 @@ local function startSwarmTurn(swarmActors, nonSwarmActors, isBeforePlayer)
     end
     if swarmActors and next(swarmActors) then
         debugPrint("startSwarmTurn", isBeforePlayer, #swarmActors)
-        for _, uuid in ipairs(swarmActors) do
-            debugPrint(M.Utils.getDisplayName(uuid), uuid)
-        end
         State.Session.TurnBasedSwarmModePlayerTurnEnded = {}
-        State.Session.SwarmTurnActive = true
-        State.Session.SwarmActors = swarmActors
-        State.Session.SwarmTurnIsBeforePlayer = isBeforePlayer
-        startEnemyTurn(swarmActors)
+        startEnemyTurn(swarmActors, isBeforePlayer)
     end
 end
 
@@ -750,61 +711,58 @@ local function buildSwarmSlots()
     return slots
 end
 
--- enemyRun: fire swarm AI on alive members. playerTeam: no-op (engine drives). Dead-filter prevents cursor stall on slots where members died mid-round.
+-- Fire swarm AI on the slot's alive members. Returns false when there's nobody left to run, so the cursor
+-- can move past slots where everyone died mid-round.
 local function fireSwarmSlot(slot)
-    if slot.kind == "enemyRun" then
-        if not slot.uuids or #slot.uuids == 0 then
-            return advancePerPlayerSlotCursor()
-        end
-        local alive, skipped = {}, {}
-        for _, uuid in ipairs(slot.uuids) do
-            if Osi.IsDead(uuid) == 0 and M.Roster.getBrawlerByUuid(uuid) then
-                table.insert(alive, uuid)
-            else
-                table.insert(skipped, M.Utils.getDisplayName(uuid) or uuid)
-            end
-        end
-        if #skipped > 0 then
-            debugPrint(string.format("fireSwarmSlot enemyRun: skipped %d dead/missing (%s)", #skipped, table.concat(skipped, ", ")))
-        end
-        if #alive == 0 then
-            return advancePerPlayerSlotCursor()
-        end
-        unsetEnemyTurnsComplete(alive)
-        startSwarmTurn(alive, {}, false)
-    end
-end
-
-advancePerPlayerSlotCursor = function ()
-    if not State.Session.PerPlayerSlots then return end
-    State.Session.PerPlayerCursor = (State.Session.PerPlayerCursor or 0) + 1
-    local slot = State.Session.PerPlayerSlots[State.Session.PerPlayerCursor]
-    if not slot then
-        debugPrint("Swarm slots exhausted")
-        TurnOrder.restoreNaturalInitiative()
-        return
-    end
-    debugPrint("Swarm advance to slot", State.Session.PerPlayerCursor, slot.kind, "#"..#slot.uuids)
-    fireSwarmSlot(slot)
-    -- Engine may have fired this playerTeam's TurnStarted/TurnEnded earlier during a prior enemyRun's
-    -- swarm processing (engine doesn't wait for Brawl). If members already ended, advance immediately.
-    if slot.kind == "playerTeam" and isCurrentPlayerTeamSlotFinished() then
-        advancePerPlayerSlotCursor()
-    end
-end
-
--- Returns true when every player in the currently-active playerTeam slot has ended their turn.
-isCurrentPlayerTeamSlotFinished = function ()
-    if not State.Session.PerPlayerSlots then return false end
-    local slot = State.Session.PerPlayerSlots[State.Session.PerPlayerCursor or 0]
-    if not slot or slot.kind ~= "playerTeam" then return false end
+    local alive = {}
     for _, uuid in ipairs(slot.uuids) do
-        if not State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid]
-                and Utils.isAliveAndCanFight(uuid) then
+        if Osi.IsDead(uuid) == 0 and M.Roster.getBrawlerByUuid(uuid) then
+            table.insert(alive, uuid)
+        end
+    end
+    if #alive < #slot.uuids then
+        debugPrint("fireSwarmSlot enemyRun: skipped dead/missing", #slot.uuids - #alive)
+    end
+    if #alive == 0 then
+        return false
+    end
+    unsetEnemyTurnsComplete(alive)
+    startSwarmTurn(alive, {}, false)
+    return true
+end
+
+local function isPlayerTeamFinished(slot)
+    for _, uuid in ipairs(slot.uuids) do
+        if not State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid] and Utils.isAliveAndCanFight(uuid) then
             return false
         end
     end
     return true
+end
+
+advanceSlots = function ()
+    local slots = State.Session.SwarmSlots
+    if not slots then return end
+    while true do
+        slots.cursor = slots.cursor + 1
+        local slot = slots.list[slots.cursor]
+        if not slot then
+            debugPrint("Swarm slots exhausted")
+            TurnOrder.restoreNaturalInitiative()
+            return
+        end
+        debugPrint("Swarm advance to slot", slots.cursor, slot.kind, #slot.uuids)
+        if slot.kind == "enemyRun" then
+            -- once the run finishes it comes back in here
+            if fireSwarmSlot(slot) then
+                return
+            end
+        elseif not isPlayerTeamFinished(slot) then
+            -- Engine may have fired this playerTeam's TurnStarted/TurnEnded earlier during a prior enemyRun's
+            -- swarm processing (engine doesn't wait for Brawl), so only wait here if someone hasn't ended yet.
+            return
+        end
+    end
 end
 
 local function checkAllPlayersFinishedTurns()
@@ -823,17 +781,19 @@ local function checkAllPlayersFinishedTurns()
                 end
             end
             local isBrawler = M.Roster.getBrawlerByUuid(uuid) ~= nil
-            debugPrint("[LATEJOIN] check", M.Utils.getDisplayName(uuid),
-                "flag=", tostring(State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid]),
-                "alive=", Utils.isAliveAndCanFight(uuid),
-                "loseControl=", Utils.hasLoseControlStatus(uuid),
-                "isBrawler=", isBrawler)
+            if Constants.DEBUG_LOGGING then
+                debugPrint("[LATEJOIN] check", M.Utils.getDisplayName(uuid),
+                    "flag=", tostring(State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid]),
+                    "alive=", Utils.isAliveAndCanFight(uuid),
+                    "loseControl=", Utils.hasLoseControlStatus(uuid),
+                    "isBrawler=", isBrawler)
+            end
             -- Only gate on players actually in this combat. Camp-followers and out-of-combat
             -- party members (in State.Session.Players but not brawlers) shouldn't block the
             -- swarm enemy turn from advancing. Also handles late joiners whose flag got stuck
             -- at false because the engine didn't slot them into this round's TurnOrder.
             if isBrawler and Utils.isAliveAndCanFight(uuid) and not State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid] then
-                debugPrint("[LATEJOIN] checkAllPlayersFinishedTurns BLOCKED by", M.Utils.getDisplayName(uuid))
+                debugPrint("[LATEJOIN] checkAllPlayersFinishedTurns BLOCKED by", uuid)
                 return false
             end
         end
@@ -857,7 +817,6 @@ local function onCombatRoundStarted(round)
     -- Lock the mode for this round; toggle takes effect on the NEXT CombatRoundStarted.
     State.Session.SwarmCurrentRoundMode = State.Settings.PlayersGoTogether
     cancelTimers()
-    State.Session.SwarmTurnActive = false
     State.Session.QueuedCompanionAIAction = {}
     State.Session.ActionsInProgress = {}
     State.Session.ExtraAttackInProgress = {}
@@ -874,6 +833,11 @@ local function onCombatRoundStarted(round)
         end
     end
     unsetAllEnemyTurnsComplete()
+    -- new fight: natural rolls cached in an earlier one (or a fight that never got its CombatEnded) would stop fresh ones being cached.
+    -- not on CombatStarted, that also fires when loading a save mid-fight and the cache is still good then
+    if round == 1 then
+        TurnOrder.clearAllNaturalInitiative()
+    end
     TurnOrder.setPartyInitiativeRollToMean()
     if State.Session.SwarmCurrentRoundMode then
         TurnOrder.equalizePartyInitiative()
@@ -888,37 +852,23 @@ local function onCombatRoundStarted(round)
             State.Session.SwarmTurnOrderPlayers[uuid] = true
         end
     end
-    local numPlayersInBrawlers = 0
-    for _, _ in pairs(State.Session.SwarmTurnOrderPlayers) do
-        numPlayersInBrawlers = numPlayersInBrawlers + 1
-    end
-    local numTotalPlayers = 0
-    if State.Session.Players then
-        for _, _ in pairs(State.Session.Players) do
-            numTotalPlayers = numTotalPlayers + 1
-        end
-    end
-    debugPrint("[LATEJOIN] onCombatRoundStarted round=", round, "playersInBrawlers=", numPlayersInBrawlers, "totalPlayers=", numTotalPlayers)
     if State.Session.SwarmCurrentRoundMode then
+        State.Session.SwarmSlots = nil
         local enemyList, excludedEnemyList = getEnemyList(true)
         startSwarmTurn(enemyList, excludedEnemyList, true)
     else
-        State.Session.PerPlayerSlots = buildSwarmSlots()
-        State.Session.PerPlayerCursor = 0
-        advancePerPlayerSlotCursor()
+        State.Session.SwarmSlots = {list = buildSwarmSlots(), cursor = 0}
+        advanceSlots()
     end
 end
 
 local function onCombatEnded()
+    cancelTimers()
     State.Session.SwarmTurnComplete = {}
     State.Session.SwarmTurnOrderPlayers = {}
-    State.Session.PerPlayerSlots = nil
-    State.Session.PerPlayerCursor = 0
+    State.Session.SwarmSlots = nil
     State.Session.SwarmCurrentRoundMode = nil
-    State.Session.SwarmTurnActive = false
-    resetChunkState()
     TurnOrder.clearAllNaturalInitiative()
-    cancelTimers()
     Leaderboard.dumpToConsole()
     Leaderboard.postDataToClients()
 end
@@ -931,7 +881,7 @@ local function onEnteredCombat(uuid)
     if not uuid then return end
     if M.Osi.IsPartyMember(uuid, 1) == 1 then
         if not State.Session.SwarmTurnOrderPlayers[uuid] then
-            debugPrint("[LATEJOIN] Swarm.onEnteredCombat", M.Utils.getDisplayName(uuid),
+            debugPrint("[LATEJOIN] Swarm.onEnteredCombat", uuid,
                 "round=", TurnOrder.getCurrentCombatRound(),
                 "flag=", tostring(State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid]))
             TurnOrder.setPartyInitiativeRollToMean()
@@ -947,14 +897,15 @@ local function onEnteredCombat(uuid)
         return
     end
     -- Non-party late-entrant in false mode: append to current/next enemyRun so Brawl AI handles them, not Larian.
-    if State.Session.SwarmCurrentRoundMode == false and State.Session.PerPlayerSlots then
+    local slots = State.Session.SwarmSlots
+    if State.Session.SwarmCurrentRoundMode == false and slots then
         if Osi.IsDead(uuid) ~= 0 then return end
         if not M.Roster.getBrawlerByUuid(uuid) then return end
-        local cursor = State.Session.PerPlayerCursor or 0
+        local cursor = slots.cursor
         local targetSlot, targetIdx = nil, nil
-        for i = math.max(1, cursor), #State.Session.PerPlayerSlots do
-            local slot = State.Session.PerPlayerSlots[i]
-            if slot and slot.kind == "enemyRun" then
+        for i = math.max(1, cursor), #slots.list do
+            local slot = slots.list[i]
+            if slot.kind == "enemyRun" then
                 targetSlot, targetIdx = slot, i
                 break
             end
@@ -962,34 +913,30 @@ local function onEnteredCombat(uuid)
         if not targetSlot then
             -- No upcoming enemyRun; append a new one at end.
             targetSlot = {kind = "enemyRun", uuids = {}}
-            table.insert(State.Session.PerPlayerSlots, targetSlot)
-            targetIdx = #State.Session.PerPlayerSlots
+            table.insert(slots.list, targetSlot)
+            targetIdx = #slots.list
         end
         for _, existing in ipairs(targetSlot.uuids) do
-            if existing == uuid then return end  -- dedup
+            if existing == uuid then return end
         end
         table.insert(targetSlot.uuids, uuid)
-        debugPrint(string.format("[LATEJOIN] non-party %s appended to slot %d (#%d members)",
-            M.Utils.getDisplayName(uuid) or uuid, targetIdx, #targetSlot.uuids))
-        -- If we're currently firing this slot, also add to active SwarmActors and fire singleCharacterTurn so Brawl AI runs for them.
-        if State.Session.SwarmTurnActive and State.Session.SwarmActors and targetIdx == cursor then
+        debugPrint("[LATEJOIN] non-party appended to slot", uuid, targetIdx, #targetSlot.uuids)
+        -- If that slot's run is going right now, add them to it so Brawl AI runs for them too.
+        local run = State.Session.SwarmRun
+        if run and targetIdx == cursor and run.chunks[run.chunk] then
             local brawler = M.Roster.getBrawlerByUuid(uuid)
-            if brawler then
-                table.insert(State.Session.SwarmActors, uuid)
-                State.Session.SwarmTurnComplete[uuid] = false
-                local chunkIndex = State.Session.CurrentChunkIndex or 1
-                State.Session.BrawlerChunks[chunkIndex] = State.Session.BrawlerChunks[chunkIndex] or {}
-                State.Session.BrawlerChunks[chunkIndex][uuid] = brawler
-                singleCharacterTurn(brawler, 0, State.Session.SwarmActors)  -- idx=0: fire immediately, no stagger
-            end
+            table.insert(run.actors, uuid)
+            State.Session.SwarmTurnComplete[uuid] = false
+            run.chunks[run.chunk][uuid] = brawler
+            singleCharacterTurn(run, brawler, 0)  -- idx=0: fire immediately, no stagger
         end
     end
 end
 
 local function onTurnStarted(uuid)
-    debugPrint("ON TURN STARTED**********************************", M.Utils.getDisplayName(uuid))
+    debugPrint("ON TURN STARTED", uuid)
     if uuid and M.Osi.IsPartyMember(uuid, 1) == 1 then
-        debugPrint("[LATEJOIN] onTurnStarted player", M.Utils.getDisplayName(uuid),
+        debugPrint("[LATEJOIN] onTurnStarted player", uuid,
             "round=", TurnOrder.getCurrentCombatRound(),
             "flag was=", tostring(State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid]))
         State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid] = false
@@ -1002,68 +949,54 @@ local function onTurnStarted(uuid)
 end
 
 local function onTurnEnded(uuid)
-    if uuid then
-        local brawlStillActive = State.Session.ActionsInProgress[uuid] and next(State.Session.ActionsInProgress[uuid])
-        cancelActionSequenceFailsafeTimer(uuid)
-        if brawlStillActive then
-            debugPrint(M.Utils.getDisplayName(uuid), "leftover ActionsInProgress", #State.Session.ActionsInProgress[uuid])
-            cancelActionTimers({uuid})
-            State.Session.ActionsInProgress[uuid] = {}
+    if not uuid then
+        return
+    end
+    local brawlStillActive = State.Session.ActionsInProgress[uuid] and next(State.Session.ActionsInProgress[uuid])
+    cancelActionSequenceFailsafeTimer(uuid)
+    if brawlStillActive then
+        debugPrint("leftover ActionsInProgress", uuid, #State.Session.ActionsInProgress[uuid])
+        cancelActionTimers({uuid})
+        State.Session.ActionsInProgress[uuid] = {}
+    end
+    local run = State.Session.SwarmRun
+    if M.Osi.IsPartyMember(uuid, 1) == 0 and run then
+        if not brawlStillActive then
+            debugPrint("onTurnEnded: Larian done", uuid)
+            State.Session.SwarmTurnComplete[uuid] = true
+            clearRunTimers(run, uuid)
+            -- Larian might be the last one the chunk was waiting on
+            advance(run)
+        else
+            debugPrint("onTurnEnded: Larian done but Brawl was still active, deferring to Brawl", uuid)
         end
-        if M.Osi.IsPartyMember(uuid, 1) == 0 and State.Session.SwarmTurnActive then
-            if not brawlStillActive then
-                debugPrint(M.Utils.getDisplayName(uuid), "onTurnEnded: Larian done")
-                State.Session.SwarmTurnComplete[uuid] = true
-                if State.Session.SwarmBrawlerIndexDelay[uuid] ~= nil then
-                    Ext.Timer.Cancel(State.Session.SwarmBrawlerIndexDelay[uuid])
-                    State.Session.SwarmBrawlerIndexDelay[uuid] = nil
-                end
-                -- Check if chunk/swarm can advance (Larian might be the last to finish)
-                local swarmActors = State.Session.SwarmActors
-                local chunkIndex = State.Session.CurrentChunkIndex or 1
-                if State.Session.BrawlerChunks and State.Session.BrawlerChunks[chunkIndex] and isChunkDone(chunkIndex) then
-                    if State.Session.ChunkInProgress == chunkIndex then
-                        State.Session.ChunkInProgress = nil
-                        if State.Session.CurrentChunkTimer then
-                            Ext.Timer.Cancel(State.Session.CurrentChunkTimer)
-                            State.Session.CurrentChunkTimer = nil
-                        end
-                        debugPrint("onTurnEnded advance to next chunk", chunkIndex + 1)
-                        startChunk(chunkIndex + 1, swarmActors)
-                    end
-                end
-                if swarmActors and checkSwarmTurnComplete(swarmActors) then
-                    resetSwarmTurnComplete(swarmActors)
-                end
-            else
-                debugPrint(M.Utils.getDisplayName(uuid), "onTurnEnded: Larian done but Brawl was still active, deferring to Brawl")
-            end
+    end
+    if M.Roster.getBrawlerByUuid(uuid) and M.Osi.IsPartyMember(uuid, 1) == 1 then
+        local prevFlag = State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid]
+        debugPrint("[LATEJOIN] onTurnEnded player", uuid, "round=", TurnOrder.getCurrentCombatRound(), "flag was=", tostring(prevFlag))
+        -- Stale-event guard: only `false` means a TurnStarted fired since the last startSwarmTurn reset.
+        -- Check for this so we don't trip ALL DONE and trigger the after-player swarm early.
+        if prevFlag ~= false then
+            debugPrint("[LATEJOIN] STALE onTurnEnded skipped for", uuid)
+            return
         end
-        if M.Roster.getBrawlerByUuid(uuid) and M.Osi.IsPartyMember(uuid, 1) == 1 then
-            local prevFlag = State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid]
-            debugPrint("[LATEJOIN] onTurnEnded player", M.Utils.getDisplayName(uuid), "round=", TurnOrder.getCurrentCombatRound(), "flag was=", tostring(prevFlag))
-            -- Stale-event guard: only `false` means a TurnStarted fired since the last startSwarmTurn reset.
-            -- Check for this so we don't trip ALL DONE and trigger the after-player swarm early.
-            if prevFlag ~= false then
-                debugPrint("[LATEJOIN] STALE onTurnEnded skipped for", M.Utils.getDisplayName(uuid))
-                return
+        State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid] = true
+        if State.Session.SwarmCurrentRoundMode then
+            if checkAllPlayersFinishedTurns() then
+                -- True->false toggle: earliest hook to restore naturals before engine eval's next round's Groups.
+                if not State.Settings.PlayersGoTogether then
+                    TurnOrder.restoreNaturalInitiative()
+                end
+                local enemyList, excludedEnemyList = getEnemyList(false)
+                unsetEnemyTurnsComplete(enemyList)
+                startSwarmTurn(enemyList, excludedEnemyList, false)
             end
-            State.Session.TurnBasedSwarmModePlayerTurnEnded[uuid] = true
-            if State.Session.SwarmCurrentRoundMode then
-                if checkAllPlayersFinishedTurns() then
-                    -- True->false toggle: earliest hook to restore naturals before engine eval's next round's Groups.
-                    if not State.Settings.PlayersGoTogether then
-                        TurnOrder.restoreNaturalInitiative()
-                    end
-                    local enemyList, excludedEnemyList = getEnemyList(false)
-                    unsetEnemyTurnsComplete(enemyList)
-                    startSwarmTurn(enemyList, excludedEnemyList, false)
-                end
-            else
-                -- False mode: advance only when every member of the current playerTeam slot has ended.
-                if isCurrentPlayerTeamSlotFinished() then
-                    advancePerPlayerSlotCursor()
-                end
+        else
+            -- False mode: advance only when every member of the current playerTeam slot has ended.
+            local slots = State.Session.SwarmSlots
+            local slot = slots and slots.list[slots.cursor]
+            if slot and slot.kind == "playerTeam" and isPlayerTeamFinished(slot) then
+                advanceSlots()
             end
         end
     end
@@ -1075,11 +1008,15 @@ local function onDied(uuid)
             State.Session.SwarmTurnComplete[uuid] = true
         end
         cancelActionSequenceFailsafeTimer(uuid)
-        if State.Session.SwarmBrawlerIndexDelay[uuid] ~= nil then
-            Ext.Timer.Cancel(State.Session.SwarmBrawlerIndexDelay[uuid])
-            State.Session.SwarmBrawlerIndexDelay[uuid] = nil
+        local run = State.Session.SwarmRun
+        if run then
+            clearRunTimers(run, uuid)
         end
         Roster.handleDeath(M.Osi.GetRegion(uuid), uuid)
+        -- if the chunk was only waiting on them, move on now instead of sitting out the chunk timer
+        if run then
+            advance(run)
+        end
     end
 end
 
@@ -1128,7 +1065,7 @@ local function onServerInterruptUsed(entity, label, component)
             for interruptEvent, interruptInfo in pairs(interrupt) do
                 if interruptEvent.Target and interruptEvent.Target.Uuid and interruptEvent.Target.Uuid.EntityUuid then
                     local targetUuid = interruptEvent.Target.Uuid.EntityUuid
-                    debugPrint("interrupted:", M.Utils.getDisplayName(targetUuid), targetUuid)
+                    debugPrint("interrupted:", targetUuid)
                     if State.Session.ActionsInProgress[targetUuid] then
                         local brawler = M.Roster.getBrawlerByUuid(targetUuid)
                         if brawler then
@@ -1142,10 +1079,8 @@ local function onServerInterruptUsed(entity, label, component)
 end
 
 local function onReactionInterruptUsed(uuid, isAutoTriggered)
-    -- pause/resume only pair with player-chosen interrupts; auto-triggered ones never paused, so don't resume
-    if isAutoTriggered ~= 0 then
-        return
-    end
+    -- ActionNeeded pauses without knowing whether the reaction is auto-triggered, so always resume here.
+    -- Skipping auto-triggered ones left the swarm timers paused for good (same fix RealTime got).
     Movement.resumeTimers()
     if uuid and M.Osi.IsPartyMember(uuid, 1) == 1 then
         resumeTimers()
@@ -1159,6 +1094,20 @@ local function onServerInterruptDecision()
             Movement.resumeTimers()
             return resumeTimers()
         end
+    end
+end
+
+-- everyone in the swarm run is done, set it all and wrap the run up
+local function setAllEnemyTurnsComplete()
+    debugPrint("setAllEnemyTurnsComplete")
+    local run = State.Session.SwarmRun
+    if run then
+        for uuid, _ in pairs(M.Roster.getBrawlers()) do
+            if M.Osi.IsPartyMember(uuid, 1) == 0 then
+                setTurnComplete(uuid)
+            end
+        end
+        finishRun(run)
     end
 end
 
