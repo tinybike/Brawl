@@ -57,8 +57,9 @@ local function setInitiativeRoll(uuid, roll)
         if oldRoll == roll then
             return
         end
-        debugPrint(string.format("[setInitiativeRoll] %s %d -> %d (replicating CombatState + CombatParticipant)",
-            M.Utils.getDisplayName(uuid) or uuid, oldRoll, roll))
+        if Constants.DEBUG_LOGGING then
+            debugPrint(string.format("[setInitiativeRoll] %s %d -> %d", M.Utils.getDisplayName(uuid) or uuid, oldRoll, roll))
+        end
         entity.CombatParticipant.InitiativeRoll = roll
         if entity.CombatParticipant.CombatHandle and entity.CombatParticipant.CombatHandle.CombatState and entity.CombatParticipant.CombatHandle.CombatState.Initiatives then
             entity.CombatParticipant.CombatHandle.CombatState.Initiatives[entity] = roll
@@ -111,7 +112,10 @@ end
 
 local function clearNaturalInitiativeFor(uuid)
     local cache = getNaturalInitiativeCache()
-    cache[uuid] = nil
+    if cache[uuid] ~= nil then
+        cache[uuid] = nil
+        Ext.Vars.GetModVariables(ModuleUUID).NaturalInitiative = cache
+    end
 end
 
 local function clearAllNaturalInitiative()
@@ -299,21 +303,22 @@ local function bumpInitiativeRolls(intendedSet)
     end
     -- Skip if maxEnemy is a known sentinel (-100, -99, -20); bumping would propagate garbage to the party.
     if not isValidInitRoll(maxEnemy) then
-        debugPrint(string.format("[bumpInitiativeRolls] skipped (maxEnemy=%d is sentinel)", maxEnemy))
+        debugPrint("[bumpInitiativeRolls] skipped, maxEnemy is sentinel", maxEnemy)
         return
     end
     local target = maxEnemy + 1
-    -- Diagnostic: each setInitiativeRoll below replicates CombatState -- engine may reassign ClientControl
-    local controllingNames = {}
-    for uuid, player in pairs(State.Session.Players) do
-        if player.isControllingDirectly then
-            table.insert(controllingNames, M.Utils.getDisplayName(uuid) or uuid)
+    if Constants.DEBUG_LOGGING then
+        local controllingNames = {}
+        for uuid, player in pairs(State.Session.Players) do
+            if player.isControllingDirectly then
+                table.insert(controllingNames, M.Utils.getDisplayName(uuid) or uuid)
+            end
         end
+        debugPrint(string.format("[bumpInitiativeRolls] maxEnemy=%d target=%d (controlling=%s, intendedSet=%s)",
+            maxEnemy, target,
+            #controllingNames > 0 and table.concat(controllingNames, ",") or "<none>",
+            intendedSet and "explicit" or "nil"))
     end
-    debugPrint(string.format("[bumpInitiativeRolls] maxEnemy=%d target=%d (controlling=%s, intendedSet=%s)",
-        maxEnemy, target,
-        #controllingNames > 0 and table.concat(controllingNames, ",") or "<none>",
-        intendedSet and "explicit" or "nil"))
     for uuid, player in pairs(State.Session.Players) do
         local controlled = player.isControllingDirectly or (intendedSet and intendedSet[uuid])
         if controlled then
@@ -496,14 +501,64 @@ local function setPlayerTurnsActive()
             State.Session.TurnOrderListener[uuid] = nil
             local refresher = spawnCombatHelper(uuid, true)
             if refresher then
-                if not State.Session.RefresherCombatHelper[uuid] then
-                    State.Session.RefresherCombatHelper[uuid] = {}
-                end
-                table.insert(State.Session.RefresherCombatHelper[uuid], refresher)
+                local refreshers = State.Session.RefresherCombatHelper[uuid] or {}
+                State.Session.RefresherCombatHelper[uuid] = refreshers
+                local old = {table.unpack(refreshers)}
+                table.insert(refreshers, refresher)
+                -- the old ones already did their job, and every one left around ends up in the save.
+                -- give the engine a moment to re-sort with the new one first
+                Ext.Timer.WaitFor(1000, function ()
+                    local list = State.Session.RefresherCombatHelper[uuid]
+                    if not list then return end
+                    for _, oldUuid in ipairs(old) do
+                        for i = #list, 1, -1 do
+                            if list[i] == oldUuid then
+                                Utils.remove(oldUuid)
+                                table.remove(list, i)
+                            end
+                        end
+                    end
+                end)
             end
         end
     end, combatEntity)
     combatEntity:Replicate("TurnOrder")
+end
+
+-- Helpers are real CreateAt characters, so any that existed when the game saved come back on load and
+-- nothing tracks them anymore. Delete the untracked ones. If we have no combat helper and one of them is
+-- still fighting (saved mid-combat), adopt it instead of making the fight spawn another.
+local function sweepHelpers()
+    local templateId = Constants.COMBAT_HELPER.templateId
+    local keep = {}
+    if State.Session.CombatHelper then
+        keep[State.Session.CombatHelper] = true
+    end
+    local totHelper = State.getToTCombatHelper()
+    if totHelper then
+        keep[string.sub(totHelper, -36)] = true
+    end
+    for _, refreshers in pairs(State.Session.RefresherCombatHelper) do
+        for _, refresherUuid in ipairs(refreshers) do
+            keep[refresherUuid] = true
+        end
+    end
+    local removed = 0
+    for _, entity in ipairs(Ext.Entity.GetAllEntitiesWithComponent("ServerCharacter") or {}) do
+        local uuid = entity.Uuid and entity.Uuid.EntityUuid
+        local template = uuid and Osi.GetTemplate(uuid)
+        if template and string.sub(template, -36) == templateId and not keep[uuid] then
+            if not State.Session.CombatHelper and Osi.IsDead(uuid) == 0 and Osi.IsInCombat(uuid) == 1 then
+                State.Session.CombatHelper = uuid
+            else
+                Utils.remove(uuid)
+                removed = removed + 1
+            end
+        end
+    end
+    if removed > 0 then
+        debugPrint("sweepHelpers removed", removed)
+    end
 end
 
 local function dumpTurnOrderState(label)
@@ -571,5 +626,6 @@ return {
     stopListeners = stopListeners,
     setTurnActive = setTurnActive,
     setPlayerTurnsActive = setPlayerTurnsActive,
+    sweepHelpers = sweepHelpers,
     dumpTurnOrderState = dumpTurnOrderState,
 }
