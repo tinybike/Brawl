@@ -48,6 +48,7 @@ local function onStarted(level)
     Leaderboard.initialize()
     Commands.removeLeftoverMarkers()
     Quests.resumeHalsinPortalEvent()
+    Compat.check()
     debugDump(State.Session.Players)
     Ext.ServerNet.BroadcastMessage("Started", level)
 end
