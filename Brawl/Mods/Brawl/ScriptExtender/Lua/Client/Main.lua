@@ -843,7 +843,7 @@ local function directlyControlCharacterByIndex(characterIndex)
 end
 
 local function onNetMessage(data)
-    if data.Channel == "GainedControl" then
+    if data.Channel == "Brawl_GainedControl" then
         DirectlyControlledCharacter = data.Payload
     elseif data.Channel == "AwaitingTarget" then
         AwaitingTarget = data.Payload == "1"

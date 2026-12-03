@@ -282,7 +282,7 @@ local function onGainedControl(targetGuid)
             if not State.Settings.TurnBasedSwarmMode then
                 RT.Listeners.onGainedControl(targetUuid)
             end
-            Ext.ServerNet.PostMessageToUser(targetUserId, "GainedControl", targetUuid)
+            Ext.ServerNet.PostMessageToUser(targetUserId, "Brawl_GainedControl", targetUuid)
         end
     end
 end

@@ -1,8 +1,8 @@
 -- Mods that take over combat the same way Brawl does. They don't crash anything, both just keep
 -- overriding each other, so tell the player once instead of letting it look like a Brawl bug.
 local Conflicts = {
-    {match = "real time combat", why = "runs its own real-time combat"},
-    {match = "total ai control", why = "hands your companions to the game's AI, Brawl's companion AI fights it"},
+    {match = "real%s*time%s*combat", why = "runs its own real-time combat"},
+    {match = "total%s*ai%s*control", why = "hands your companions to the game's AI, Brawl's companion AI fights it"},
 }
 
 local warned = false
@@ -17,7 +17,7 @@ local function check()
         local name = mod and mod.Info and mod.Info.Name
         if name and uuid ~= ModuleUUID then
             for _, c in ipairs(Conflicts) do
-                if name:lower():find(c.match, 1, true) then
+                if name:lower():find(c.match) then
                     found[#found + 1] = string.format("%s (%s)", name, c.why)
                 end
             end
