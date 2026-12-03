@@ -310,11 +310,13 @@ local function resetSwarmTurnComplete(swarmActors)
 end
 
 local function isChunkDone(chunkIndex)
-    if not State.Session.BrawlerChunks[chunkIndex] then
+    local chunk = State.Session.BrawlerChunks and State.Session.BrawlerChunks[chunkIndex]
+    if not chunk then
         debugPrint("error, chunk not found", chunkIndex)
         debugDump(State.Session.BrawlerChunks)
+        return true
     end
-    for uuid in pairs(State.Session.BrawlerChunks[chunkIndex]) do
+    for uuid in pairs(chunk) do
         if not State.Session.SwarmTurnComplete[uuid] then
             return false
         end
