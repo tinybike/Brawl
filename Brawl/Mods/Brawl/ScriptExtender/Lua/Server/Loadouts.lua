@@ -3,7 +3,7 @@ local debugPrint = Utils.debugPrint
 -- Persistent storage shape (CharacterLoadouts mod var):
 --   CharacterLoadouts[uuid] = { {name, mode, reactions=..., preparedSpells=...}, ... }
 -- Each loadout slot bundles multiple typed payloads.  Future types (hotbar, equipment, ...) get added as additional fields on the slot.
--- Old shape was {Reactions = [{name, mode, prefs}]} — migrated transparently on read.
+-- Old shape was {Reactions = [{name, mode, prefs}]}, migrated transparently on read.
 
 local function getModVars()
     return Ext.Vars.GetModVariables(ModuleUUID)
@@ -102,20 +102,14 @@ local function applyAllReactionsTo(uuid, isEnabled, isAsk)
     return true
 end
 
--- Prepared spells: only meaningful for prepared casters (wizard/cleric/druid/paladin)
+-- Prepared spells: only meaningful for prepared casters (wizard/cleric/druid/paladin).
+-- Only ever touch PlayerPrepareSpell (what the player picked). SpellBookPrepares is the full castable list the game
+-- builds (cantrips, weapon attacks, class actions...) and writing a snapshot into it wrecks the character.
 local function snapshotPreparedSpells(uuid)
     local entity = Ext.Entity.Get(uuid)
-    if not entity then return nil end
-    local source
-    if entity.PlayerPrepareSpell and entity.PlayerPrepareSpell.Spells then
-        source = entity.PlayerPrepareSpell.Spells
-    elseif entity.SpellBookPrepares and entity.SpellBookPrepares.PreparedSpells then
-        source = entity.SpellBookPrepares.PreparedSpells
-    else
-        return nil
-    end
+    if not entity or not entity.PlayerPrepareSpell or not entity.PlayerPrepareSpell.Spells then return nil end
     local snapshot = {}
-    for i, spellMeta in ipairs(source) do
+    for i, spellMeta in ipairs(entity.PlayerPrepareSpell.Spells) do
         snapshot[i] = {
             OriginatorPrototype = spellMeta.OriginatorPrototype,
             ProgressionSource = spellMeta.ProgressionSource,
@@ -123,21 +117,52 @@ local function snapshotPreparedSpells(uuid)
             SourceType = spellMeta.SourceType,
         }
     end
+    if not snapshot[1] then return nil end
     return snapshot
 end
 
 local function applyPreparedSpells(uuid, snapshot)
     if not snapshot then return false end
     local entity = Ext.Entity.Get(uuid)
-    if not entity then return false end
-    if entity.PlayerPrepareSpell then
-        entity.PlayerPrepareSpell.Spells = snapshot
-        entity:Replicate("PlayerPrepareSpell")
+    if not entity or not entity.PlayerPrepareSpell or not entity.SpellBook or not entity.SpellBook.Spells then return false end
+    local known = {}
+    for _, bookSpell in ipairs(entity.SpellBook.Spells) do
+        local name = bookSpell.Id.OriginatorPrototype
+        known[name] = known[name] or {}
+        table.insert(known[name], bookSpell.Id)
     end
-    if entity.SpellBookPrepares then
-        entity.SpellBookPrepares.PreparedSpells = snapshot
-        entity:Replicate("SpellBookPrepares")
+    local spells = {}
+    local added = {}
+    for _, saved in ipairs(snapshot) do
+        local name = saved.OriginatorPrototype
+        local stats = name and Ext.Stats.Get(name)
+        -- Loadouts saved before 2.2.0 could hold a copy of SpellBookPrepares instead. That always has cantrips and
+        -- basic actions in it, and there's no telling which of its leveled spells were actually picked, so skip it.
+        if stats and stats.Level == 0 then
+            debugPrint("Skipping prepared spells from old loadout", uuid)
+            return false
+        end
+        if known[name] and not added[name] then
+            local match = known[name][1]
+            for _, id in ipairs(known[name]) do
+                if id.ProgressionSource == saved.ProgressionSource and id.SourceType == saved.SourceType then
+                    match = id
+                    break
+                end
+            end
+            added[name] = true
+            table.insert(spells, {
+                OriginatorPrototype = name,
+                ProgressionSource = match.ProgressionSource,
+                Source = match.Source,
+                SourceType = match.SourceType,
+            })
+        end
     end
+    -- nothing we still know, leave whatever's prepared now alone
+    if not spells[1] then return false end
+    entity.PlayerPrepareSpell.Spells = spells
+    entity:Replicate("PlayerPrepareSpell")
     return true
 end
 
