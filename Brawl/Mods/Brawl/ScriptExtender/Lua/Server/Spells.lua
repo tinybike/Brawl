@@ -10,7 +10,8 @@ end
 
 local function hasCondition(conditionString, condition)
     local parts = {}
-    for part in conditionString:gmatch("%S+") do
+    -- some mods end a condition with ";", Self(); is still Self()
+    for part in conditionString:gsub(";", " "):gmatch("%S+") do
         table.insert(parts, part)
     end
     for i, p in ipairs(parts) do
@@ -601,6 +602,9 @@ local function tickStatusDurations()
                                 for _, flag in ipairs(stat.StatusPropertyFlags) do
                                     if flag == "TickingWithSource" then
                                         hasTickingWithSource = true
+                                    elseif flag == "FreezeDuration" then
+                                        -- mods use these as counters, the game never ticks them either
+                                        hasTickingWithSource = "frozen"
                                         break
                                     end
                                 end
@@ -614,7 +618,7 @@ local function tickStatusDurations()
                         else
                             tickSourceIsPlayer = M.Osi.IsPartyMember(uuid, 1) == 1
                         end
-                        if not tickSourceIsPlayer then
+                        if not tickSourceIsPlayer and hasTickingWithSource ~= "frozen" then
                             local newLifeTime = status.CurrentLifeTime - 6.0
                             if newLifeTime <= 0 then
                                 -- Manually remove statuses that we're mutating here
