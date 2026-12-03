@@ -9,7 +9,6 @@ local Memoizable = {
         "CombatGetGuidFor",
         "CombatGetInvolvedPlayer",
         "FindValidPosition",
-        "GetActionResourceValuePersonal",
         "GetActiveArchetype",
         "GetClosestAlivePlayer",
         "GetCombatGroupID",
@@ -109,6 +108,7 @@ local Memoizable = {
         "isToTCombatHelper",
     },
     Spells = {
+        "getCasterVars",
         "getRageAbility",
         "getSpellByName",
         "isSingleSelect",
@@ -116,16 +116,9 @@ local Memoizable = {
         "isCooldown",
     },
     Pick = {
-        "checkConditions",
         "getHealingOrDamageAmountWeight",
         "getResistanceWeight",
         "isNpcSpellUsable",
-        "isCompanionSpellAvailable",
-        "isEnemySpellAvailable",
-        "getSpellWeight",
-        "getOffenseWeightedTarget",
-        "getBalancedWeightedTarget",
-        "getDefenseWeightedTarget",
         "getWeightedTargets",
         "decideOnTarget",
         "whoNeedsHealing",
@@ -142,8 +135,6 @@ local Memoizable = {
         "getActionResourceInfo",
         "getActionResourceName",
         "isSpellPrepared",
-        "isSpellOnCooldown",
-        "hasEnoughToCastSpell",
     },
     Movement = {
         "playerMovementDistanceToSpeed",
@@ -151,7 +142,6 @@ local Memoizable = {
         "getMovementDistanceAmount",
         "getMovementDistanceMaxAmount",
         "getMovementSpeed",
-        "getRemainingMovement",
         "findPathToTargetUuid",
         "findPathToPosition",
         "calculateEnRouteCoords",
@@ -188,10 +178,11 @@ M.Utils = Utils
 
 M.memoizeAll = function ()
     for moduleName, fns in pairs(Memoizable) do
-        M[moduleName] = {}
+        local ref = moduleName == "Osi" and Osi or Mods.Brawl[moduleName]
+        -- anything not listed falls through to the real function
+        M[moduleName] = setmetatable({}, {__index = ref})
         Cache[moduleName] = {}
         for _, name in ipairs(fns) do
-            local ref = moduleName == "Osi" and Osi or Mods.Brawl[moduleName]
             local bucket = {}
             Cache[moduleName][name] = bucket
             M[moduleName][name] = memoize(ref[name], bucket)

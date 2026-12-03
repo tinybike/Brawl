@@ -404,7 +404,6 @@ Constants.LEADERBOARD_EXCLUDED_HEALS = {
     "ShortResting",
     "TimelessBody",
 }
-Constants.MAX_SPELL_EXCLUSIONS = 1
 Constants.COUNTERSPELLS = {
     "Target_Counterspell",
     "Target_MAG_CounterSpell",

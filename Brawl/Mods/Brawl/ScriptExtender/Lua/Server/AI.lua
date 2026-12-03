@@ -1,42 +1,30 @@
 local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 
-local function actOnHostileTarget(brawler, target, bonusActionOnly, excludedSpells, onSubmitted, onCompleted, onFailed)
-    local distanceToTarget = M.Osi.GetDistanceTo(brawler.uuid, target.uuid)
+local function actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     if not brawler or not target then
         return onFailed("brawler/target not found")
     end
-    local actionToTake = nil
-    local spellTypes = {"Control", "Damage"}
+    local distanceToTarget = M.Osi.GetDistanceTo(brawler.uuid, target.uuid)
     local entity = Ext.Entity.Get(brawler.uuid)
     if not entity or not entity.SpellBookPrepares then
         return onFailed("no prepared spells")
     end
     local preparedSpells = entity.SpellBookPrepares.PreparedSpells
     local damageAmountNeeded = M.Osi.GetHitpoints(target.uuid)
+    local companion = nil
     if M.Osi.IsPlayer(brawler.uuid) == 1 then
-        local allowAoE = M.Osi.HasPassive(brawler.uuid, "SculptSpells") == 1
         local playerClosestToTarget = M.Osi.GetClosestAlivePlayer(target.uuid) or brawler.uuid
-        local targetDistanceToParty = M.Osi.GetDistanceTo(target.uuid, playerClosestToTarget)
-        -- debugPrint("target distance to party", targetDistanceToParty, playerClosestToTarget)
-        actionToTake = Pick.decideCompanionActionOnTarget(brawler, target.uuid, preparedSpells, excludedSpells, distanceToTarget, spellTypes, damageAmountNeeded, targetDistanceToParty, allowAoE, bonusActionOnly)
-        debugPrint(brawler.displayName, "Companion action to take on hostile target", actionToTake, brawler.uuid, target.uuid, target.displayName, bonusActionOnly)
-    else
-        actionToTake = Pick.decideActionOnTarget(brawler, target.uuid, preparedSpells, excludedSpells, distanceToTarget, spellTypes, damageAmountNeeded, bonusActionOnly)
-        debugPrint(brawler.displayName, "Action to take on hostile target", actionToTake, brawler.uuid, target.uuid, target.displayName, brawler.archetype, bonusActionOnly)
+        companion = {
+            allowAoE = M.Osi.HasPassive(brawler.uuid, "SculptSpells") == 1,
+            targetDistanceToParty = M.Osi.GetDistanceTo(target.uuid, playerClosestToTarget),
+        }
     end
+    local actionToTake = Pick.decideActionOnTarget(brawler, target.uuid, preparedSpells, distanceToTarget, {"Control", "Damage"}, damageAmountNeeded, bonusActionOnly, companion)
+    debugPrint(brawler.displayName, "Action to take on hostile target", actionToTake, brawler.uuid, target.uuid, target.displayName, brawler.archetype, bonusActionOnly)
     if not actionToTake then
         debugPrint("***No hostile actions available for", brawler.uuid, brawler.displayName, bonusActionOnly)
         return onFailed("no hostile actions found")
-    end
-    if not Pick.checkConditions({caster = brawler.uuid, target = target.uuid}, M.Spells.getSpellByName(actionToTake)) then
-        excludedSpells = excludedSpells or {}
-        debugPrint(brawler.displayName, "checkConditions failed, exlcuding", actionToTake, #excludedSpells)
-        table.insert(excludedSpells, actionToTake)
-        if #excludedSpells > Constants.MAX_SPELL_EXCLUSIONS then
-            return onFailed("too many exclusions")
-        end
-        return actOnHostileTarget(brawler, target, bonusActionOnly, excludedSpells, onSubmitted, onCompleted, onFailed)
     end
     brawler.targetUuid = target.uuid -- or in onSubmitted?
     Movement.moveIntoPositionForSpell(brawler.uuid, target.uuid, actionToTake, bonusActionOnly, function ()
@@ -49,7 +37,7 @@ local function actOnHostileTarget(brawler, target, bonusActionOnly, excludedSpel
     end, onFailed)
 end
 
-local function actOnFriendlyTarget(brawler, target, bonusActionOnly, excludedSpells, onSubmitted, onCompleted, onFailed)
+local function actOnFriendlyTarget(brawler, target, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     local distanceToTarget = M.Osi.GetDistanceTo(brawler.uuid, target.uuid)
     local entity = Ext.Entity.Get(brawler.uuid)
     if not entity or not entity.SpellBookPrepares then
@@ -71,24 +59,15 @@ local function actOnFriendlyTarget(brawler, target, bonusActionOnly, excludedSpe
         debugPrint(brawler.displayName, "No direct heals found (other)", bonusActionOnly)
         return onFailed("no direct heals found (other)")
     end
-    local actionToTake = nil
+    local companion = nil
     if M.Osi.IsPlayer(brawler.uuid) == 1 then
-        actionToTake = Pick.decideCompanionActionOnTarget(brawler, target.uuid, preparedSpells, excludedSpells, distanceToTarget, spellTypes, healingAmountNeeded, 0, true, bonusActionOnly)
-    else
-        actionToTake = Pick.decideActionOnTarget(brawler, target.uuid, preparedSpells, excludedSpells, distanceToTarget, spellTypes, healingAmountNeeded, bonusActionOnly)
+        companion = {targetDistanceToParty = 0, allowAoE = true}
     end
+    local actionToTake = Pick.decideActionOnTarget(brawler, target.uuid, preparedSpells, distanceToTarget, spellTypes, healingAmountNeeded, bonusActionOnly, companion)
     debugPrint(brawler.displayName, "Action to take on friendly target", actionToTake, brawler.uuid, bonusActionOnly)
     if not actionToTake then
         debugPrint(brawler.displayName, "No friendly actions available for", brawler.uuid, bonusActionOnly)
         return onFailed("no friendly actions available")
-    end
-    if not Pick.checkConditions({caster = brawler.uuid, target = target.uuid}, M.Spells.getSpellByName(actionToTake)) then
-        excludedSpells = excludedSpells or {}
-        table.insert(excludedSpells, actionToTake)
-        if #excludedSpells > Constants.MAX_SPELL_EXCLUSIONS then
-            return onFailed("too many exclusions")
-        end
-        return actOnFriendlyTarget(brawler, target, bonusActionOnly, excludedSpells, onSubmitted, onCompleted, onFailed)
     end
     Movement.moveIntoPositionForSpell(brawler.uuid, target.uuid, actionToTake, bonusActionOnly, function ()
         local targetUuid = M.Spells.isShout(actionToTake) and brawler.uuid or target.uuid
@@ -109,7 +88,7 @@ local function findTarget(brawler, bonusActionOnly, onSubmitted, onCompleted, on
             local friendlyTargetUuid = M.Pick.whoNeedsHealing(brawler.uuid)
             if friendlyTargetUuid and brawlers[friendlyTargetUuid] then
                 debugPrint(brawler.displayName, "actOnFriendlyTarget", brawler.uuid, friendlyTargetUuid, M.Utils.getDisplayName(friendlyTargetUuid), bonusActionOnly)
-                return actOnFriendlyTarget(brawler, brawlers[friendlyTargetUuid], bonusActionOnly, nil, function (request)
+                return actOnFriendlyTarget(brawler, brawlers[friendlyTargetUuid], bonusActionOnly, function (request)
                     State.Session.HealRequested[userId] = false
                     onSubmitted(request)
                 end, onCompleted, onFailed)
@@ -122,9 +101,9 @@ local function findTarget(brawler, bonusActionOnly, onSubmitted, onCompleted, on
             local targetBrawler = brawlers[targetUuid]
             if targetBrawler then
                 if M.Utils.isHostileTarget(brawler.uuid, targetUuid) then
-                    return actOnHostileTarget(brawler, targetBrawler, bonusActionOnly, nil, onSubmitted, onCompleted, onFailed)
+                    return actOnHostileTarget(brawler, targetBrawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
                 else
-                    return actOnFriendlyTarget(brawler, targetBrawler, bonusActionOnly, nil, onSubmitted, onCompleted, onFailed)
+                    return actOnFriendlyTarget(brawler, targetBrawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
                 end
             end
         end
@@ -181,7 +160,7 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
         if not State.Settings.TurnBasedSwarmMode or M.Movement.findPathToTargetUuid(brawler.uuid, brawler.targetUuid) then
             if brawler.lockedOnTarget and M.Utils.isValidHostileTarget(brawler.uuid, brawler.targetUuid) then
                 debugPrint(brawler.displayName, "Locked-on target, attacking", M.Utils.getDisplayName(brawler.targetUuid), bonusActionOnly)
-                return actOnHostileTarget(brawler, target, bonusActionOnly, nil, onSubmitted, onCompleted, onFailed)
+                return actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted, onCompleted, onFailed)
             end
             if M.Utils.isPlayerOrAlly(brawler.uuid) and State.Settings.CompanionTactics == "Defense" then
                 debugPrint(brawler.displayName, "Find target (defense tactics)", brawler.uuid, bonusActionOnly)
@@ -189,7 +168,7 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
             end
             if M.Utils.isValidHostileTarget(brawler.uuid, brawler.targetUuid) and M.Osi.GetDistanceTo(brawler.uuid, brawler.targetUuid) <= M.Utils.getTrackingDistance() then
                 debugPrint(brawler.displayName, "Remaining on target, attacking", M.Utils.getDisplayName(brawler.targetUuid), bonusActionOnly)
-                return actOnHostileTarget(brawler, target, bonusActionOnly, nil, onSubmitted, onCompleted, onFailed)
+                return actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted, onCompleted, onFailed)
             end
         end
     end

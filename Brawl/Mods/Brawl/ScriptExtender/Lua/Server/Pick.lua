@@ -90,9 +90,10 @@ local function getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineO
         if spell.isUnarmedDamage then
             weight = weight + archetypeWeights.unarmedDamage
         end
-        debugPrint("amt damage weight", spellName, spell.averageDamage, amountNeeded, M.Pick.getHealingOrDamageAmountWeight(spell.averageDamage, amountNeeded, Constants.OVERFLOW_DAMAGE_PENALTY))
-        weight = weight + archetypeWeights.spellDamage*M.Pick.getHealingOrDamageAmountWeight(spell.averageDamage, amountNeeded, Constants.OVERFLOW_DAMAGE_PENALTY)
-        -- weight = weight + archetypeWeights.spellDamage*spell.averageDamage
+        local averageDamage = M.Spells.getAverageDamage(spell, uuid)
+        local damageWeight = M.Pick.getHealingOrDamageAmountWeight(averageDamage, amountNeeded, Constants.OVERFLOW_DAMAGE_PENALTY)
+        debugPrint("amt damage weight", spellName, averageDamage, amountNeeded, damageWeight)
+        weight = weight + archetypeWeights.spellDamage*damageWeight
         if spell.isSafeAoE and spell.areaRadius > 1 then
             weight = weight + 3*spell.areaRadius
         end
@@ -100,8 +101,9 @@ local function getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineO
             weight = weight + archetypeWeights.applyDebuff
         end
     elseif spellType == "Healing" then
-        debugPrint("amt healing weight", spellName, spell.averageHealing, amountNeeded, M.Pick.getHealingOrDamageAmountWeight(spell.averageHealing, amountNeeded, Constants.OVERFLOW_HEALING_PENALTY))
-        local healingWeight = archetypeWeights.healing*M.Pick.getHealingOrDamageAmountWeight(spell.averageHealing, amountNeeded, Constants.OVERFLOW_HEALING_PENALTY)
+        local averageHealing = M.Spells.getAverageHealing(spell, uuid)
+        local healingWeight = archetypeWeights.healing*M.Pick.getHealingOrDamageAmountWeight(averageHealing, amountNeeded, Constants.OVERFLOW_HEALING_PENALTY)
+        debugPrint("amt healing weight", spellName, averageHealing, amountNeeded, healingWeight)
         if not spell.isSpell then
             healingWeight = healingWeight + archetypeWeights.healing
         end
@@ -163,23 +165,9 @@ local function getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineO
     return weight
 end
 
-local function isSpellExcluded(spellName, excludedSpells)
-    if excludedSpells then
-        for _, excludedSpellName in ipairs(excludedSpells) do
-            if spellName == excludedSpellName then
-                return true
-            end
-        end
-    end
-    return false
-end
-
 -- NB need to allow healing, buffs, debuffs etc for companions too
-local function isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, excludedSpells, distanceToTarget, targetDistanceToParty, allowAoE, bonusActionOnly)
+local function isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, distanceToTarget, targetDistanceToParty, allowAoE, bonusActionOnly)
     if spellName == nil or spell == nil then
-        return false
-    end
-    if isSpellExcluded(spellName, excludedSpells) then
         return false
     end
     -- Divine Intervention is too disruptive/scarce to spend automatically
@@ -238,20 +226,21 @@ local function isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isS
     return true
 end
 
-local function isNpcSpellUsable(spellName)
-    for _, unusableSpell in ipairs(Constants.UNUSABLE_NPC_SPELLS) do
-        if spellName == unusableSpell then
-            return false
-        end
-    end
-    return true
+local unusableNpcSpells = {}
+for _, spellName in ipairs(Constants.UNUSABLE_NPC_SPELLS) do
+    unusableNpcSpells[spellName] = true
 end
 
-local function isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, excludedSpells, bonusActionOnly)
+local function isNpcSpellUsable(spellName)
+    return not unusableNpcSpells[spellName]
+end
+
+local function isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, bonusActionOnly)
     if spellName == nil or spell == nil then
         return false
     end
-    if isSpellExcluded(spellName, excludedSpells) then
+    -- would just fail to cast on anyone else
+    if spell.isSelfOnly and uuid ~= targetUuid then
         return false
     end
     if isSilenced and spell.hasVerbalComponent then
@@ -277,83 +266,6 @@ local function isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilen
     return true
 end
 
--- What to do?  In all cases, give extra weight to spells that you're already within range for
--- 1. Check if any players are downed and nearby, if so, help them up.
--- 2? Check if any players are badly wounded and in-range, if so, heal them? (...but this will consume resources...)
--- 3. Attack an enemy.
--- 3a. If primarily a caster class, favor spell attacks (cantrips).
--- 3b. If primarily a ranged class, favor ranged attacks.
--- 3c. If primarily a healer/melee class, favor melee abilities and attacks.
--- 3d. If primarily a melee (or other) class, favor melee attacks.
--- 4. Status effects/buffs (NYI)
-local function getCompanionWeightedSpells(uuid, targetUuid, preparedSpells, excludedSpells, distanceToTarget, archetype, spellTypes, amountNeeded, numExtraAttacks, targetDistanceToParty, allowAoE, bonusActionOnly)
-    local weightedSpells = {}
-    local isSilenced = M.Utils.isSilenced(uuid)
-    local isConcentrating = M.Utils.isConcentrating(uuid)
-    local hasLineOfSight = M.Osi.HasLineOfSight(uuid, targetUuid) == 1
-    for _, preparedSpell in pairs(preparedSpells) do
-        local spellName = preparedSpell.OriginatorPrototype
-        if M.Pick.isNpcSpellUsable(spellName) then
-            local spell = nil
-            for _, spellType in ipairs(spellTypes) do
-                spell = State.Session.SpellTable[spellType][spellName]
-                if spell ~= nil then
-                    break
-                end
-            end
-            if M.Pick.isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, excludedSpells, distanceToTarget, targetDistanceToParty, allowAoE, bonusActionOnly) then
-                weightedSpells[spellName] = M.Pick.getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineOfSight, archetype, spell.type, amountNeeded, numExtraAttacks, targetUuid)
-            end
-        end
-    end
-    return weightedSpells
-end
-
--- What to do?  In all cases, give extra weight to spells that you're already within range for
--- 1. Check if any friendlies are badly wounded and in-range, if so, heal them.
--- 2. Attack an enemy.
--- 2a. If primarily a caster class, favor spell attacks (cantrips).
--- 2b. If primarily a ranged class, favor ranged attacks.
--- 2c. If primarily a healer/melee class, favor melee abilities and attacks.
--- 2d. If primarily a melee (or other) class, favor melee attacks.
--- 3. Status effects/buffs/debuffs (NYI)
-local function getWeightedSpells(uuid, targetUuid, preparedSpells, excludedSpells, distanceToTarget, archetype, spellTypes, amountNeeded, numExtraAttacks, bonusActionOnly)
-    local weightedSpells = {}
-    local isSilenced = M.Utils.isSilenced(uuid)
-    local isConcentrating = M.Utils.isConcentrating(uuid)
-    local hasLineOfSight = M.Osi.HasLineOfSight(uuid, targetUuid) == 1
-    for _, preparedSpell in pairs(preparedSpells) do
-        local spellName = preparedSpell.OriginatorPrototype
-        if M.Pick.isNpcSpellUsable(spellName) then
-            local spell = nil
-            for _, spellType in ipairs(spellTypes) do
-                spell = State.Session.SpellTable[spellType][spellName]
-                if spell ~= nil then
-                    break
-                end
-            end
-            if M.Pick.isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, excludedSpells, bonusActionOnly) then
-                weightedSpells[spellName] = M.Pick.getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineOfSight, archetype, spell.type, amountNeeded, numExtraAttacks, targetUuid)
-            end
-        end
-    end
-    return weightedSpells
-end
-
-local function decideCompanionActionOnTarget(brawler, targetUuid, preparedSpells, excludedSpells, distanceToTarget, spellTypes, amountNeeded, targetDistanceToParty, allowAoE, bonusActionOnly)
-    local weightedSpells = getCompanionWeightedSpells(brawler.uuid, targetUuid, preparedSpells, excludedSpells, distanceToTarget, brawler.archetype, spellTypes, amountNeeded, brawler.numExtraAttacks, targetDistanceToParty, allowAoE, bonusActionOnly)
-    debugPrint(brawler.displayName, "companion weighted spells", brawler.uuid, brawler.archetype, distanceToTarget, amountNeeded, bonusActionOnly)
-    debugDump(weightedSpells)
-    return getHighestWeightSpell(weightedSpells)
-end
-
-local function decideActionOnTarget(brawler, targetUuid, preparedSpells, excludedSpells, distanceToTarget, spellTypes, amountNeeded, bonusActionOnly)
-    local weightedSpells = getWeightedSpells(brawler.uuid, targetUuid, preparedSpells, excludedSpells, distanceToTarget, brawler.archetype, spellTypes, amountNeeded, brawler.numExtraAttacks, bonusActionOnly)
-    debugPrint(brawler.displayName, "enemy weighted spells", brawler.uuid, brawler.archetype, distanceToTarget, amountNeeded, bonusActionOnly)
-    debugDump(weightedSpells)
-    return getHighestWeightSpell(weightedSpells)
-end
-
 local function checkEntityConditions(uuid, conditions)
     for fn, conditionPair in pairs(conditions) do
         for req, condition in pairs(conditionPair) do
@@ -376,6 +288,9 @@ local function checkEntityConditions(uuid, conditions)
 end
 
 local function checkConditions(uuids, spell)
+    if not spell then
+        return false
+    end
     if not spell.conditions or not next(spell.conditions) then
         return true
     end
@@ -385,6 +300,54 @@ local function checkConditions(uuids, spell)
         end
     end
     return true
+end
+
+-- What to do?  In all cases, give extra weight to spells that you're already within range for
+-- 1. Check if any friendlies are badly wounded and in-range, if so, heal them.
+-- 2. Attack an enemy.
+-- 2a. If primarily a caster class, favor spell attacks (cantrips).
+-- 2b. If primarily a ranged class, favor ranged attacks.
+-- 2c. If primarily a healer/melee class, favor melee abilities and attacks.
+-- 2d. If primarily a melee (or other) class, favor melee attacks.
+-- 3. Status effects/buffs/debuffs (NYI)
+-- companion is nil for enemies, or {targetDistanceToParty = ..., allowAoE = ...} for the party.
+-- Conditions get checked here too, so whatever comes out on top can actually be cast on this target.
+local function getWeightedSpells(brawler, targetUuid, preparedSpells, distanceToTarget, spellTypes, amountNeeded, bonusActionOnly, companion)
+    local uuid = brawler.uuid
+    local weightedSpells = {}
+    local isSilenced = M.Utils.isSilenced(uuid)
+    local isConcentrating = M.Utils.isConcentrating(uuid)
+    local hasLineOfSight = M.Osi.HasLineOfSight(uuid, targetUuid) == 1
+    local uuids = {caster = uuid, target = targetUuid}
+    for _, preparedSpell in pairs(preparedSpells) do
+        local spellName = preparedSpell.OriginatorPrototype
+        if not unusableNpcSpells[spellName] then
+            local spell = nil
+            for _, spellType in ipairs(spellTypes) do
+                spell = State.Session.SpellTable[spellType][spellName]
+                if spell ~= nil then
+                    break
+                end
+            end
+            local isAvailable
+            if companion then
+                isAvailable = isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, distanceToTarget, companion.targetDistanceToParty, companion.allowAoE, bonusActionOnly)
+            else
+                isAvailable = isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, bonusActionOnly)
+            end
+            if isAvailable and checkConditions(uuids, spell) then
+                weightedSpells[spellName] = getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineOfSight, brawler.archetype, spell.type, amountNeeded, brawler.numExtraAttacks, targetUuid)
+            end
+        end
+    end
+    return weightedSpells
+end
+
+local function decideActionOnTarget(brawler, targetUuid, preparedSpells, distanceToTarget, spellTypes, amountNeeded, bonusActionOnly, companion)
+    local weightedSpells = getWeightedSpells(brawler, targetUuid, preparedSpells, distanceToTarget, spellTypes, amountNeeded, bonusActionOnly, companion)
+    debugPrint(brawler.displayName, companion and "companion weighted spells" or "enemy weighted spells", brawler.uuid, brawler.archetype, distanceToTarget, amountNeeded, bonusActionOnly)
+    debugDump(weightedSpells)
+    return getHighestWeightSpell(weightedSpells)
 end
 
 local function selectRandomSpell(preparedSpells)
@@ -408,78 +371,41 @@ local function selectRandomSpell(preparedSpells)
     return actionToTake
 end
 
-local function getOffenseWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget)
+-- Balanced and Defense only differ in who the anchor is (closest player vs your own character)
+local TacticWeights = {
+    Offense = {distance = 2, hidden = 1.4, healerOnFriendly = 0.6, hostileForNonHealer = 0.4},
+    Balanced = {distance = 3, hidden = 1.8, healerOnFriendly = 0.4, hostileForNonHealer = 0.6, anchored = true},
+}
+TacticWeights.Defense = TacticWeights.Balanced
+
+local function getWeightedTarget(tactic, distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget, targetUuid, anchorCharacterUuid)
     if not isHostile and targetHpPct == 100.0 then
         return nil
     end
-    local weightedTarget = 2*distanceToTarget + 0.25*targetHp
+    local weights = TacticWeights[tactic] or TacticWeights.Balanced
+    if weights.anchored then
+        if not anchorCharacterUuid then
+            debugPrint("(" .. tostring(tactic) .. ") Anchor character not found, reverting to Offense weighting")
+            weights = TacticWeights.Offense
+        else
+            -- Only include potential targets that are within X meters of the anchor
+            local targetDistanceToAnchor = M.Osi.GetDistanceTo(targetUuid, anchorCharacterUuid)
+            if targetDistanceToAnchor == nil or targetDistanceToAnchor >= State.Settings.DefensiveTacticsMaxDistance then
+                return nil
+            end
+        end
+    end
+    local weightedTarget = weights.distance*distanceToTarget + 0.25*targetHp
     if not canSeeTarget then
-        weightedTarget = weightedTarget*1.4
+        weightedTarget = weightedTarget*weights.hidden
     end
     if isHealer and not isHostile then
-        weightedTarget = weightedTarget*0.6
+        weightedTarget = weightedTarget*weights.healerOnFriendly
     elseif not isHealer and isHostile then
-        weightedTarget = weightedTarget*0.4
+        weightedTarget = weightedTarget*weights.hostileForNonHealer
     end
     if isMelee and not hasPathToTarget then
         weightedTarget = weightedTarget*3
-    end
-    return weightedTarget
-end
-
-local function getBalancedWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget, attackerUuid, targetUuid, anchorCharacterUuid)
-    if not isHostile and targetHpPct == 100.0 then
-        return nil
-    end
-    if not anchorCharacterUuid then
-        debugPrint("(Balanced) Anchor character not found, reverting to Offense weighting")
-        return getOffenseWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget)
-    end
-    local weightedTarget
-    local targetDistanceToParty = M.Osi.GetDistanceTo(targetUuid, anchorCharacterUuid)
-    -- Only include potential targets that are within X meters of the party
-    if targetDistanceToParty ~= nil and targetDistanceToParty < State.Settings.DefensiveTacticsMaxDistance then
-        weightedTarget = 3*distanceToTarget + 0.25*targetHp
-        if not canSeeTarget then
-            weightedTarget = weightedTarget*1.8
-        end
-        if isHealer and not isHostile then
-            weightedTarget = weightedTarget*0.4
-        elseif not isHealer and isHostile then
-            weightedTarget = weightedTarget*0.6
-        end
-        if isMelee and not hasPathToTarget then
-            weightedTarget = weightedTarget*3
-        end
-    end
-    return weightedTarget
-end
-
-local function getDefenseWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget, attackerUuid, targetUuid, anchorCharacterUuid)
-    if not isHostile and targetHpPct == 100.0 then
-        return nil
-    end
-    if not anchorCharacterUuid then
-        debugPrint("(Defense) Anchor character not found, reverting to Offense weighting")
-        return getOffenseWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget)
-    end
-    local weightedTarget
-    local targetDistanceToAnchor = M.Osi.GetDistanceTo(targetUuid, anchorCharacterUuid)
-    -- Only include potential targets that are within X meters of the player
-    debugPrint("def", anchorCharacterUuid, targetDistanceToAnchor, State.Settings.DefensiveTacticsMaxDistance)
-    if targetDistanceToAnchor ~= nil and targetDistanceToAnchor < State.Settings.DefensiveTacticsMaxDistance then
-        weightedTarget = 3*distanceToTarget + 0.25*targetHp
-        if not canSeeTarget then
-            weightedTarget = weightedTarget*1.8
-        end
-        if isHealer and not isHostile then
-            weightedTarget = weightedTarget*0.4
-        elseif not isHealer and isHostile then
-            weightedTarget = weightedTarget*0.6
-        end
-        if isMelee and not hasPathToTarget then
-            weightedTarget = weightedTarget*3
-        end
     end
     return weightedTarget
 end
@@ -503,86 +429,75 @@ end
 -- (Lowest weight = most desireable target)
 local function getWeightedTargets(brawler, potentialTargets, bonusActionOnly, healingNeeded)
     local weightedTargets = {}
+    local uuid = brawler.uuid
     local isHealer = M.Utils.isHealerArchetype(brawler.archetype)
     local isMelee = nil
     if State.Settings.TurnBasedSwarmMode then
         isMelee = M.Utils.isMeleeArchetype(brawler.archetype)
     end
+    local isPlayerOrAlly = M.Utils.isPlayerOrAlly(uuid)
+    local tactic = isPlayerOrAlly and State.Settings.CompanionTactics or "Offense"
     local anchorCharacterUuid
-    if M.Utils.isPlayerOrAlly(brawler.uuid) then
-        if State.Settings.CompanionTactics == "Balanced" then
-            anchorCharacterUuid = M.Osi.GetClosestAlivePlayer(brawler.uuid)
-            if anchorCharacterUuid == nil then
-                anchorCharacterUuid = M.Osi.GetHostCharacter()
-            end
-        elseif State.Settings.CompanionTactics == "Defense" then
-            if State.Session.Players and State.Session.Players[brawler.uuid] and State.Session.Players[brawler.uuid].userId then
-                local player = State.getPlayerByUserId(State.Session.Players[brawler.uuid].userId)
+    if isPlayerOrAlly then
+        if tactic == "Defense" then
+            if State.Session.Players and State.Session.Players[uuid] and State.Session.Players[uuid].userId then
+                local player = State.getPlayerByUserId(State.Session.Players[uuid].userId)
                 if player then
                     anchorCharacterUuid = player.uuid
                 end
             end
-            if anchorCharacterUuid == nil then
-                anchorCharacterUuid = M.Osi.GetHostCharacter()
-            end
+        elseif tactic == "Balanced" then
+            anchorCharacterUuid = M.Osi.GetClosestAlivePlayer(uuid)
+        end
+        if anchorCharacterUuid == nil and (tactic == "Balanced" or tactic == "Defense") then
+            anchorCharacterUuid = M.Osi.GetHostCharacter()
         end
     end
+    local entity = Ext.Entity.Get(uuid)
+    local preparedSpells = entity and entity.SpellBookPrepares and entity.SpellBookPrepares.PreparedSpells
+    local canHealSelf = preparedSpells and M.State.hasDirectHeal(uuid, preparedSpells, false, bonusActionOnly)
+    local canHealOthers = preparedSpells and M.State.hasDirectHeal(uuid, preparedSpells, true, bonusActionOnly)
+    debugPrint(brawler.displayName, "has direct heal (self/others)?", canHealSelf, canHealOthers)
     for potentialTargetUuid, _ in pairs(potentialTargets) do
         if not M.Utils.isToT() or (Mods.ToT.PersistentVars.Scenario and potentialTargetUuid ~= Mods.ToT.PersistentVars.Scenario.CombatHelper) then
             debugPrint(brawler.displayName, "checking potential target", M.Utils.getDisplayName(potentialTargetUuid), potentialTargetUuid)
             local weightedTarget
-            if (M.Utils.isAliveAndCanFight(potentialTargetUuid) or M.Utils.isDowned(potentialTargetUuid)) and (healingNeeded or M.Osi.IsAlly(brawler.uuid, potentialTargetUuid) == 0) then
-                if brawler.uuid == potentialTargetUuid then
-                    local preparedSpells = Ext.Entity.Get(brawler.uuid).SpellBookPrepares.PreparedSpells
-                    debugPrint("has direct heal?", M.State.hasDirectHeal(brawler.uuid, preparedSpells, false, bonusActionOnly))
-                    if M.State.hasDirectHeal(brawler.uuid, preparedSpells, false, bonusActionOnly) then
+            if (M.Utils.isAliveAndCanFight(potentialTargetUuid) or M.Utils.isDowned(potentialTargetUuid)) and (healingNeeded or M.Osi.IsAlly(uuid, potentialTargetUuid) == 0) then
+                if uuid == potentialTargetUuid then
+                    if canHealSelf then
                         local targetHp = M.Osi.GetHitpoints(potentialTargetUuid)
                         local targetHpPct = M.Osi.GetHitpointsPercentage(potentialTargetUuid)
-                        if State.Settings.CompanionTactics == "Offense" then
-                            weightedTarget = M.Pick.getOffenseWeightedTarget(0, targetHp, targetHpPct, true, isHealer, false, nil, nil)
-                        elseif State.Settings.CompanionTactics == "Defense" then
-                            weightedTarget = M.Pick.getDefenseWeightedTarget(0, targetHp, targetHpPct, true, isHealer, false, nil, nil, brawler.uuid, potentialTargetUuid, anchorCharacterUuid)
-                        else
-                            weightedTarget = M.Pick.getBalancedWeightedTarget(0, targetHp, targetHpPct, true, isHealer, false, nil, nil, brawler.uuid, potentialTargetUuid, anchorCharacterUuid)
-                        end
+                        weightedTarget = getWeightedTarget(tactic, 0, targetHp, targetHpPct, true, isHealer, false, nil, nil, potentialTargetUuid, anchorCharacterUuid)
                     end
                 else
-                    local distanceToTarget = M.Osi.GetDistanceTo(brawler.uuid, potentialTargetUuid)
-                    local canSeeTarget = M.Osi.CanSee(brawler.uuid, potentialTargetUuid) == 1
+                    local distanceToTarget = M.Osi.GetDistanceTo(uuid, potentialTargetUuid)
+                    local canSeeTarget = M.Osi.CanSee(uuid, potentialTargetUuid) == 1
                     debugPrint(brawler.displayName, "distanceToTarget", distanceToTarget, canSeeTarget, State.Session.ActiveCombatGroups[brawler.combatGroupId], State.Session.IsAttackingOrBeingAttackedByPlayer[potentialTargetUuid], isHealer, isMelee)
                     local ableToTarget = true
-                    local isHostile = M.Utils.isHostileTarget(brawler.uuid, potentialTargetUuid)
+                    local isHostile = M.Utils.isHostileTarget(uuid, potentialTargetUuid)
                     if not State.Settings.TurnBasedSwarmMode and (distanceToTarget > Constants.MAX_ENGAGEMENT_RANGE or (isHostile and not canSeeTarget)) then
                         ableToTarget = false
                     end
                     debugPrint(isHostile, ableToTarget, State.Session.ActiveCombatGroups[brawler.combatGroupId], State.Session.IsAttackingOrBeingAttackedByPlayer[potentialTargetUuid])
                     if M.Utils.isToT() or ableToTarget or State.Session.ActiveCombatGroups[brawler.combatGroupId] then
-                        local hasPathToTarget = nil
-                        local casterEntity = Ext.Entity.Get(brawler.uuid)
-                        local preparedSpells = casterEntity and casterEntity.SpellBookPrepares and casterEntity.SpellBookPrepares.PreparedSpells
-                        local hasDirectHeal = preparedSpells and M.State.hasDirectHeal(brawler.uuid, preparedSpells, true, bonusActionOnly)
-                        debugPrint(isHostile, M.Utils.isValidHostileTarget(brawler.uuid, potentialTargetUuid), hasDirectHeal)
-                        if (isHostile and M.Utils.isValidHostileTarget(brawler.uuid, potentialTargetUuid)) or hasDirectHeal then
+                        -- heals only open up friendly targets, never hostiles that failed the validity check
+                        local canTarget
+                        if isHostile then
+                            canTarget = M.Utils.isValidHostileTarget(uuid, potentialTargetUuid)
+                        else
+                            canTarget = canHealOthers and M.Osi.IsAlly(uuid, potentialTargetUuid) == 1
+                        end
+                        if canTarget then
+                            local hasPathToTarget = nil
                             if isMelee and isHostile then
-                                hasPathToTarget = M.Movement.findPathToTargetUuid(brawler.uuid, potentialTargetUuid)
+                                hasPathToTarget = M.Movement.findPathToTargetUuid(uuid, potentialTargetUuid)
                             end
-                            debugPrint(brawler.displayName, "Is Hostile Target, Is Melee, has path to target?", isHostile, isMelee, hasPathToTarget, M.Utils.isPlayerOrAlly(brawler.uuid))
+                            debugPrint(brawler.displayName, "Is Hostile Target, Is Melee, has path to target?", isHostile, isMelee, hasPathToTarget, isPlayerOrAlly)
                             local targetHp = M.Osi.GetHitpoints(potentialTargetUuid)
                             local targetHpPct = M.Osi.GetHitpointsPercentage(potentialTargetUuid)
-                            if not M.Utils.isPlayerOrAlly(brawler.uuid) then
-                                weightedTarget = M.Pick.getOffenseWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget)
-                                debugPrint(brawler.displayName, "Got offense weighted target", M.Utils.getDisplayName(potentialTargetUuid), weightedTarget)
-                                if brawler.combatGroupId ~= nil then
-                                    State.Session.ActiveCombatGroups[brawler.combatGroupId] = true
-                                end
-                            else
-                                if State.Settings.CompanionTactics == "Offense" then
-                                    weightedTarget = M.Pick.getOffenseWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget)
-                                elseif State.Settings.CompanionTactics == "Defense" then
-                                    weightedTarget = M.Pick.getDefenseWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget, brawler.uuid, potentialTargetUuid, anchorCharacterUuid)
-                                else
-                                    weightedTarget = M.Pick.getBalancedWeightedTarget(distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget, brawler.uuid, potentialTargetUuid, anchorCharacterUuid)
-                                end
+                            weightedTarget = getWeightedTarget(tactic, distanceToTarget, targetHp, targetHpPct, canSeeTarget, isHealer, isHostile, isMelee, hasPathToTarget, potentialTargetUuid, anchorCharacterUuid)
+                            if not isPlayerOrAlly and brawler.combatGroupId ~= nil then
+                                State.Session.ActiveCombatGroups[brawler.combatGroupId] = true
                             end
                             debugPrint(brawler.displayName, "weighted target", M.Utils.getDisplayName(potentialTargetUuid), weightedTarget)
                             if State.Settings.TurnBasedSwarmMode and weightedTarget ~= nil then
@@ -650,11 +565,8 @@ return {
     isEnemySpellAvailable = isEnemySpellAvailable,
     checkConditions = checkConditions,
     selectRandomSpell = selectRandomSpell,
-    decideCompanionActionOnTarget = decideCompanionActionOnTarget,
     decideActionOnTarget = decideActionOnTarget,
-    getOffenseWeightedTarget = getOffenseWeightedTarget,
-    getBalancedWeightedTarget = getBalancedWeightedTarget,
-    getDefenseWeightedTarget = getDefenseWeightedTarget,
+    getWeightedTarget = getWeightedTarget,
     whoNeedsHealing = whoNeedsHealing,
     getWeightedTargets = getWeightedTargets,
     decideOnTarget = decideOnTarget,
