@@ -1,6 +1,12 @@
 local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 
+-- who currently has true pause listeners, and which party members we set CanJoinCombat 0 on
+local truePaused = {}
+local noJoinCombat = {}
+local prepareEndListener
+local ftbFieldOk
+
 local function isLocked(entity)
     debugPrint(entity.TurnBased.CanActInCombat, entity.TurnBased.HadTurnInCombat, entity.TurnBased.IsActiveCombatTurn)
     return entity.TurnBased.CanActInCombat and entity.TurnBased.HadTurnInCombat and not entity.TurnBased.IsActiveCombatTurn
@@ -45,6 +51,7 @@ local function lock(entity)
 end
 
 local function stopTruePause(entityUuid)
+    truePaused[entityUuid] = nil
     if State.Session.TranslateChangedEventListeners[entityUuid] ~= nil then
         Ext.Entity.Unsubscribe(State.Session.TranslateChangedEventListeners[entityUuid])
         State.Session.TranslateChangedEventListeners[entityUuid] = nil
@@ -53,9 +60,9 @@ local function stopTruePause(entityUuid)
         Ext.Entity.Unsubscribe(State.Session.TurnBasedListeners[entityUuid])
         State.Session.TurnBasedListeners[entityUuid] = nil
     end
-    if State.Session.SpellCastPrepareEndEventListeners[entityUuid] ~= nil then
-        Ext.Entity.Unsubscribe(State.Session.SpellCastPrepareEndEventListeners[entityUuid])
-        State.Session.SpellCastPrepareEndEventListeners[entityUuid] = nil
+    if prepareEndListener and not next(truePaused) then
+        Ext.Entity.Unsubscribe(prepareEndListener)
+        prepareEndListener = nil
     end
 end
 
@@ -117,6 +124,7 @@ local function allEnterFTB()
                 Osi.PROC_GLO_NarrativeCombat_LeaveCombat(narrativeCombatLabel, uuid)
             end
             Osi.SetCanJoinCombat(uuid, 0)
+            noJoinCombat[uuid] = true
             Osi.ForceTurnBasedMode(uuid, 1)
             -- Proactively unlock so stale IsActiveCombatTurn=false from a prior midActionLock doesn't leave the character greyed-out on re-pause.
             local entity = Ext.Entity.Get(uuid)
@@ -144,11 +152,7 @@ local function allEnterFTB()
     -- RT.onEnteredForceTurnBased).  Stored as {[userId] = uuid}.
     if next(selectedBeforePause) then
         State.Session.PendingSelectCharOnFTB = selectedBeforePause
-        local entries = {}
-        for uid, u in pairs(selectedBeforePause) do
-            table.insert(entries, string.format("%s→%s", tostring(uid), M.Utils.getDisplayName(u) or u))
-        end
-        debugPrint(string.format("PendingSelectCharOnFTB SET in allEnterFTB: %s", table.concat(entries, ", ")))
+        debugDump(selectedBeforePause)
     end
     -- During-pause selection tracking; allExitFTB filters unpause-cycle GainedControls via 200ms recency.
     State.Session.FTBSelectionTrack = {}
@@ -162,12 +166,29 @@ local function allEnterFTB()
     end
 end
 
+-- anyone who went down, died or left the party during the pause still needs this back
+local function restoreCanJoinCombat()
+    for uuid in pairs(noJoinCombat) do
+        Osi.SetCanJoinCombat(uuid, 1)
+    end
+    noJoinCombat = {}
+end
+
 local function allExitFTB()
     if State.Settings.TurnBasedSwarmMode then
         return
     end
     debugPrint("allExitFTB")
     State.Session.PreExistingCastAtPause = {}
+    -- drop every true pause listener before touching TurnBased below, otherwise those writes fire the
+    -- listeners and can land right back in here. Also catches brawlers that died or left during the pause
+    local paused = {}
+    for uuid in pairs(truePaused) do
+        table.insert(paused, uuid)
+    end
+    for _, uuid in ipairs(paused) do
+        stopTruePause(uuid)
+    end
     -- APoCSScheduled cleared by RT.onCombatEnded only -- manual unpause shouldn't re-arm on mid-fight combat-GUID flicker.
     -- Out of combat: minimal FTB exit on party members, mirroring allEnterFTB.
     if next(M.Roster.getBrawlers()) == nil then
@@ -176,6 +197,7 @@ local function allExitFTB()
                 Osi.ForceTurnBasedMode(uuid, 0)
             end
         end
+        restoreCanJoinCombat()
         return
     end
     -- Capture per-user selection BEFORE exiting FTB; if last during-pause GainedControl is within
@@ -188,11 +210,7 @@ local function allExitFTB()
             local age = nowMs - (track.currentAt or 0)
             if age < LATE_SELECTION_WINDOW_MS and track.previous then
                 selectedDuringPause[userId] = track.previous
-                debugPrint(string.format(
-                    "[allExitFTB] late selection (%dms ago) for userId=%s - using previous (%s) instead of current (%s)",
-                    age, tostring(userId),
-                    M.Utils.getDisplayName(track.previous) or track.previous,
-                    M.Utils.getDisplayName(track.current) or track.current))
+                debugPrint("[allExitFTB] late selection, using previous", userId, age, track.previous, track.current)
             elseif track.current then
                 selectedDuringPause[userId] = track.current
             end
@@ -222,7 +240,6 @@ local function allExitFTB()
             Resources.resumeActionResourcesRefillTimers(brawler)
             unlock(Ext.Entity.Get(uuid))
             Osi.ForceTurnBasedMode(uuid, 0)
-            stopTruePause(uuid)
             RT.joinCombat(uuid)
             if narrativeCombatLabel then
                 Osi.PROC_GLO_NarrativeCombat_JoinCombat(narrativeCombatLabel, uuid)
@@ -243,7 +260,7 @@ local function allExitFTB()
             unlock(Ext.Entity.Get(uuid))
             Osi.ForceTurnBasedMode(uuid, 0)
             Osi.SetCanJoinCombat(uuid, 1)
-            stopTruePause(uuid)
+            noJoinCombat[uuid] = nil
             if narrativeCombatLabel then
                 Osi.PROC_GLO_NarrativeCombat_JoinCombat(narrativeCombatLabel, uuid)
             end
@@ -269,6 +286,7 @@ local function allExitFTB()
             end
         end
     end
+    restoreCanJoinCombat()
     -- Resume underlying combat. Helper may have lost its combat (e.g. during APoCS-induced combat churn);
     -- skip in that case rather than crashing on Osi.ResumeCombat(nil).
     if State.Session.CombatHelper then
@@ -333,7 +351,18 @@ local function midActionLock(entity)
 end
 
 local function isInFTB(entity)
-    return entity.FTBParticipant and entity.FTBParticipant.field_18 ~= nil
+    local ftb = entity.FTBParticipant
+    if not ftb then
+        return false
+    end
+    -- field_18 is an unnamed SE field and could get renamed in a later SE, check once
+    if ftbFieldOk == nil then
+        ftbFieldOk = pcall(function () return ftb.field_18 end)
+    end
+    if ftbFieldOk then
+        return ftb.field_18 ~= nil
+    end
+    return entity.Uuid ~= nil and M.Osi.IsInForceTurnBasedMode(entity.Uuid.EntityUuid) == 1
 end
 
 local function isFTBAllLockedIn()
@@ -356,7 +385,7 @@ local function startTurnBasedListener(entityUuid)
     end
     State.Session.TurnBasedListeners[entityUuid] = Ext.Entity.Subscribe("TurnBased", function (caster, _, _)
         -- NB: requested end turn isn't the only thing that can change here...
-        if caster and caster.TurnBased then
+        if truePaused[entityUuid] and caster and caster.TurnBased then
             State.Session.FTBLockedIn[entityUuid] = caster.TurnBased.RequestedEndTurn
             if isFTBAllLockedIn() then
                 allExitFTB()
@@ -400,60 +429,52 @@ local function startTranslateChangedEventListener(entityUuid)
     end, Ext.Entity.Get(entityUuid))
 end
 
-local function startSpellCastPrepareEndEventListener(entityUuid)
-    if State.Session.SpellCastPrepareEndEventListeners[entityUuid] ~= nil then
-        Ext.Entity.Unsubscribe(State.Session.SpellCastPrepareEndEventListeners[entityUuid])
-        State.Session.SpellCastPrepareEndEventListeners[entityUuid] = nil
+-- One listener for everyone: the event lives on the cast entity, not the caster, so it can't be filtered per entity
+local function onSpellCastPrepareEnd(cast, _, _)
+    if not (cast.SpellCastState and cast.SpellCastState.Caster and cast.SpellCastState.Caster.Uuid) then
+        return
     end
-    State.Session.SpellCastPrepareEndEventListeners[entityUuid] = Ext.Entity.OnCreateDeferred("SpellCastPrepareEndEvent", function (cast, _, _)
-        if cast.SpellCastState and cast.SpellCastState.Caster then
-            local caster = cast.SpellCastState.Caster
-            if caster.Uuid.EntityUuid == entityUuid then
-                debugPrint("***************SpellCastPrepareEndEvent", entityUuid)
-                if isInFTB(caster) and isActionFinalized(caster) and not isLocked(caster) then
-                    local spellName = cast.SpellCastState.SpellId and cast.SpellCastState.SpellId.OriginatorPrototype
-                    local spell = spellName and M.Spells.getSpellByName(spellName)
-                    -- Fallback reaction detection: some reaction spells (e.g.
-                    -- Target_DivineAllegiance) have empty UseCosts so our
-                    -- isReaction flag is false for them. The engine applies
-                    -- the REACTION status to the caster while the reaction is
-                    -- resolving; treat that as a reaction cast and skip lock.
-                    local hasReactionStatus = false
-                    if caster.ServerCharacter and caster.ServerCharacter.StatusManager
-                            and caster.ServerCharacter.StatusManager.Statuses then
-                        for _, status in ipairs(caster.ServerCharacter.StatusManager.Statuses) do
-                            if status.StatusId == "REACTION" then
-                                hasReactionStatus = true
-                                break
-                            end
-                        end
-                    end
-                    debugPrint(string.format("[ReactionCheck] uuid=%s spell=%s inTable=%s isReaction=%s isBonusAction=%s hasReactionStatus=%s",
-                        tostring(entityUuid), tostring(spellName),
-                        tostring(spell ~= nil),
-                        tostring(spell and spell.isReaction),
-                        tostring(spell and spell.isBonusAction),
-                        tostring(hasReactionStatus)))
-                    -- Reactions (e.g. Divine Allegiance, Shield) can be engine-fired automatically; locking can strand the character greyed-out mid-reaction.
-                    if (spell and spell.isReaction) or hasReactionStatus then
-                        debugPrint("[ReactionCheck]   -> skipping midActionLock")
-                        return
-                    end
-                    if State.Settings.NoFreezeOnBonusActionsDuringPause and spell and spell.isBonusAction and M.Osi.IsPartyMember(entityUuid, 1) == 1 then
-                        return
-                    end
-                    -- If this is the tail-end of a cast that was already in flight when pause hit (flagged in allEnterFTB), let it
-                    -- complete without locking. 2s expiry handles the case where the event never fires for this cast.
-                    local expiry = State.Session.PreExistingCastAtPause[entityUuid]
-                    if expiry and Ext.Utils.MonotonicTime() < expiry then
-                        State.Session.PreExistingCastAtPause[entityUuid] = nil
-                        return
-                    end
-                    midActionLock(caster)
+    local caster = cast.SpellCastState.Caster
+    local entityUuid = caster.Uuid.EntityUuid
+    if not truePaused[entityUuid] then
+        return
+    end
+    debugPrint("SpellCastPrepareEndEvent", entityUuid)
+    if isInFTB(caster) and isActionFinalized(caster) and not isLocked(caster) then
+        local spellName = cast.SpellCastState.SpellId and cast.SpellCastState.SpellId.OriginatorPrototype
+        local spell = spellName and M.Spells.getSpellByName(spellName)
+        -- Fallback reaction detection: some reaction spells (e.g.
+        -- Target_DivineAllegiance) have empty UseCosts so our
+        -- isReaction flag is false for them. The engine applies
+        -- the REACTION status to the caster while the reaction is
+        -- resolving; treat that as a reaction cast and skip lock.
+        local hasReactionStatus = false
+        if caster.ServerCharacter and caster.ServerCharacter.StatusManager
+                and caster.ServerCharacter.StatusManager.Statuses then
+            for _, status in ipairs(caster.ServerCharacter.StatusManager.Statuses) do
+                if status.StatusId == "REACTION" then
+                    hasReactionStatus = true
+                    break
                 end
             end
         end
-    end)
+        debugPrint("[ReactionCheck]", entityUuid, spellName, spell and spell.isReaction, spell and spell.isBonusAction, hasReactionStatus)
+        -- Reactions (e.g. Divine Allegiance, Shield) can be engine-fired automatically; locking can strand the character greyed-out mid-reaction.
+        if (spell and spell.isReaction) or hasReactionStatus then
+            return
+        end
+        if State.Settings.NoFreezeOnBonusActionsDuringPause and spell and spell.isBonusAction and M.Osi.IsPartyMember(entityUuid, 1) == 1 then
+            return
+        end
+        -- If this is the tail-end of a cast that was already in flight when pause hit (flagged in allEnterFTB), let it
+        -- complete without locking. 2s expiry handles the case where the event never fires for this cast.
+        local expiry = State.Session.PreExistingCastAtPause[entityUuid]
+        if expiry and Ext.Utils.MonotonicTime() < expiry then
+            State.Session.PreExistingCastAtPause[entityUuid] = nil
+            return
+        end
+        midActionLock(caster)
+    end
 end
 
 -- NB: sometimes ClientControl isn't a valid marker and we end up with 2 characters both marked as directly controlled, so things like cancel queue movement break
@@ -470,9 +491,12 @@ local function startTruePause(entityUuid)
     if M.Utils.isAliveAndCanFight(entityUuid) then
         debugPrint("startTruePause", entityUuid, M.Utils.getDisplayName(entityUuid))
         Utils.clearOsirisQueue(entityUuid)
+        truePaused[entityUuid] = true
         startTurnBasedListener(entityUuid)
         startTranslateChangedEventListener(entityUuid)
-        startSpellCastPrepareEndEventListener(entityUuid)
+        if not prepareEndListener then
+            prepareEndListener = Ext.Entity.OnCreateDeferred("SpellCastPrepareEndEvent", onSpellCastPrepareEnd)
+        end
     end
 end
 
