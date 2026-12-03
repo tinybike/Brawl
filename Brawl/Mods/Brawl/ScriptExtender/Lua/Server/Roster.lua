@@ -58,10 +58,7 @@ local function addBrawler(entityUuid, replaceExistingBrawler)
                 debugPrint(displayName, "barbarian archetype, setting rage", brawler.rage)
             end
             debugPrint(displayName, "Adding Brawler", entityUuid, brawler.actionInterval)
-            local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-            modVars.ModifiedHitpoints = modVars.ModifiedHitpoints or {}
-            State.revertHitpoints(entityUuid)
-            State.modifyHitpoints(entityUuid)
+            State.refreshHitpoints(entityUuid)
             Osi.SetCanJoinCombat(entityUuid, 1)
             if State.Settings.TurnBasedSwarmMode then
                 State.Session.Brawlers[level][entityUuid] = brawler
@@ -146,11 +143,12 @@ local function removeBrawler(level, entityUuid)
         end
         Osi.SetCanJoinCombat(entityUuid, 1)
         Osi.RequestSetSwarmGroup(entityUuid, "")
+        Commands.clearMarksOn(entityUuid)
         if M.Osi.IsPartyMember(entityUuid, 1) == 0 then
             State.revertHitpoints(entityUuid)
         else
             State.Session.PlayerCurrentTarget[entityUuid] = nil
-            State.Session.PlayerMarkedTarget[entityUuid] = nil
+            Commands.clearMarkedTarget(entityUuid)
             State.Session.IsAttackingOrBeingAttackedByPlayer[entityUuid] = nil
         end
         if State.Session.SwarmTurnComplete[entityUuid] ~= nil then
@@ -186,12 +184,16 @@ local function endBrawl(level)
         for brawlerUuid, _ in pairs(brawlersInLevel) do
             table.insert(uuids, brawlerUuid)
         end
+        local combatGuids = {}
         for _, brawlerUuid in ipairs(uuids) do
             local combatGuid = M.Osi.CombatGetGuidFor(brawlerUuid)
             removeBrawler(level, brawlerUuid)
             if combatGuid then
-                Osi.EndCombat(combatGuid)
+                combatGuids[combatGuid] = true
             end
+        end
+        for combatGuid in pairs(combatGuids) do
+            Osi.EndCombat(combatGuid)
         end
         debugDump(brawlersInLevel)
     end

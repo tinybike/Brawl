@@ -74,7 +74,6 @@ local Session = {
     PartyMembersHitpointsListeners = {},
     TurnBasedListeners = {},
     TranslateChangedEventListeners = {},
-    SpellCastPrepareEndEventListeners = {},
     FTBLockedIn = {},
     PreExistingCastAtPause = {},
     TurnOrderListener = {},
@@ -105,22 +104,21 @@ local Session = {
     SwarmActors = nil,
     ActionSequenceFailsafeTimer = {},
     SwarmTurnActive = nil,
-    SwarmBrawlerIndexDelay = {},
     Leaderboard = {},
     LeaderboardUpdateTimer = nil,
     LeaderboardPendingUpdateOnly = nil,
-    BrawlerChunks = {},
-    CurrentChunkIndex = nil,
-    ChunkInProgress = nil,
-    CurrentChunkTimer = nil,
     QueuedCompanionAIAction = {},
     CombatRoundTimer = {},
     MovementSpeedThresholds = Constants.MOVEMENT_SPEED_THRESHOLDS.EASY,
     MeanInitiativeRoll = nil,
-    SwarmTurnIsBeforePlayer = nil,
     ExcludeEnemyTierIndex = Utils.getTierIndex(Settings.ExcludeEnemyTiers),
     CombatHelper = nil,
     IsInDialog = false,
+    -- in-memory copies of the ModifiedHitpoints/MovementDistances mod vars, loaded lazily
+    ModifiedHitpoints = nil,
+    MovementDistances = nil,
+    HitpointsUpdating = {},
+    MovementUpdating = {},
 }
 
 -- Persistent state
@@ -138,6 +136,7 @@ Ext.Vars.RegisterModVariable(ModuleUUID, "AutoSpawnEncounterPerRoundEnabled", {S
 Ext.Vars.RegisterModVariable(ModuleUUID, "AutoSpawnEncounterPerRoundChance", {Server = true, Client = false, SyncToClient = false})
 Ext.Vars.RegisterModVariable(ModuleUUID, "RandomEncountersInWildEnabled", {Server = true, Client = false, SyncToClient = false})
 Ext.Vars.RegisterModVariable(ModuleUUID, "RandomEncountersInWildChance", {Server = true, Client = false, SyncToClient = false})
+Ext.Vars.RegisterModVariable(ModuleUUID, "EncounterSpawns", {Server = true, Client = false, SyncToClient = false})
 
 local function getArchetype(uuid)
     local archetype
@@ -299,97 +298,179 @@ local function hasDirectHeal(uuid, preparedSpells, excludeSelfOnly, bonusActionO
     return false
 end
 
-local function uncapMovementDistance(entityUuid)
+-- Records live in Session and only get written back to the mod var when one is added or removed.
+-- Old saves can have {updating = false} stubs with nothing to restore, those get dropped here.
+local function loadRecords(name, requiredField)
     local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-    if modVars.MovementDistances == nil then
-        modVars.MovementDistances = {}
+    local records = {}
+    local dropped = false
+    for uuid, rec in pairs(modVars[name] or {}) do
+        if type(rec) == "table" and rec[requiredField] ~= nil then
+            local copy = {}
+            for k, v in pairs(rec) do
+                if k ~= "updating" then
+                    copy[k] = v
+                end
+            end
+            records[uuid] = copy
+        else
+            dropped = true
+        end
     end
-    local movementDistances = modVars.MovementDistances
-    if M.Osi.IsCharacter(entityUuid) == 1 and M.Osi.IsDead(entityUuid) == 0 and movementDistances[entityUuid] == nil then
+    if dropped then
+        modVars[name] = records
+    end
+    Session[name] = records
+    return records
+end
+
+local function saveRecords(name)
+    Ext.Vars.GetModVariables(ModuleUUID)[name] = Session[name]
+end
+
+local function hitpointsRecords()
+    return Session.ModifiedHitpoints or loadRecords("ModifiedHitpoints", "maxHp")
+end
+
+local function movementRecords()
+    return Session.MovementDistances or loadRecords("MovementDistances", "originalMaxAmount")
+end
+
+-- mod vars only come in with the save, so re-read them at level start
+local function reloadRecords()
+    Session.ModifiedHitpoints = nil
+    Session.MovementDistances = nil
+end
+
+local function getMovementResource(entity)
+    local resources = entity and entity.ActionResources and entity.ActionResources.Resources
+    local movement = resources and resources[Constants.ACTION_RESOURCES.Movement]
+    return movement and movement[1]
+end
+
+local function uncapMovementDistance(entityUuid)
+    local records = movementRecords()
+    if records[entityUuid] == nil and M.Osi.IsCharacter(entityUuid) == 1 and M.Osi.IsDead(entityUuid) == 0 then
         debugPrint("Uncap movement distance", entityUuid, Constants.UNCAPPED_MOVEMENT_DISTANCE)
         local entity = Ext.Entity.Get(entityUuid)
-        if entity and entity.ActionResources and entity.ActionResources.Resources and entity.ActionResources.Resources[Constants.ACTION_RESOURCES.Movement] then
-            local originalMaxAmount = Movement.getMovementDistanceMaxAmount(entity)
-            if movementDistances[entityUuid] == nil then
-                movementDistances[entityUuid] = {}
-            end
-            movementDistances[entityUuid].updating = true
-            modVars.MovementDistances = movementDistances
-            entity.ActionResources.Resources[Constants.ACTION_RESOURCES.Movement][1].MaxAmount = Constants.UNCAPPED_MOVEMENT_DISTANCE
-            entity.ActionResources.Resources[Constants.ACTION_RESOURCES.Movement][1].Amount = Constants.UNCAPPED_MOVEMENT_DISTANCE
+        local movement = getMovementResource(entity)
+        if movement then
+            records[entityUuid] = {originalMaxAmount = Movement.getMovementDistanceMaxAmount(entity)}
+            saveRecords("MovementDistances")
+            Session.MovementUpdating[entityUuid] = true
+            movement.MaxAmount = Constants.UNCAPPED_MOVEMENT_DISTANCE
+            movement.Amount = Constants.UNCAPPED_MOVEMENT_DISTANCE
             entity:Replicate("ActionResources")
-            movementDistances = Ext.Vars.GetModVariables(ModuleUUID).MovementDistances
-            movementDistances[entityUuid].originalMaxAmount = originalMaxAmount
-            modVars.MovementDistances = movementDistances
+            Session.MovementUpdating[entityUuid] = nil
         end
     end
 end
 
 local function capMovementDistance(entityUuid)
-    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-    local movementDistances = modVars.MovementDistances
-    if movementDistances and movementDistances[entityUuid] ~= nil and M.Osi.IsCharacter(entityUuid) == 1 then
+    local records = movementRecords()
+    local record = records[entityUuid]
+    if record and M.Osi.IsCharacter(entityUuid) == 1 then
         local entity = Ext.Entity.Get(entityUuid)
-        if entity and entity.ActionResources and entity.ActionResources.Resources and entity.ActionResources.Resources[Constants.ACTION_RESOURCES.Movement] then
-            if movementDistances[entityUuid] == nil then
-                movementDistances[entityUuid] = {}
-            end
-            movementDistances[entityUuid].updating = true
-            modVars.MovementDistances = movementDistances
-            if movementDistances[entityUuid] and movementDistances[entityUuid].originalMaxAmount then
-                entity.ActionResources.Resources[Constants.ACTION_RESOURCES.Movement][1].MaxAmount = movementDistances[entityUuid].originalMaxAmount
-                entity.ActionResources.Resources[Constants.ACTION_RESOURCES.Movement][1].Amount = movementDistances[entityUuid].originalMaxAmount
-                entity:Replicate("ActionResources")
-            end
-            movementDistances[entityUuid] = nil
-            modVars.MovementDistances = movementDistances
+        local movement = getMovementResource(entity)
+        if movement then
+            Session.MovementUpdating[entityUuid] = true
+            movement.MaxAmount = record.originalMaxAmount
+            movement.Amount = record.originalMaxAmount
+            entity:Replicate("ActionResources")
+            Session.MovementUpdating[entityUuid] = nil
+            records[entityUuid] = nil
+            saveRecords("MovementDistances")
         end
     end
 end
 
 local function revertHitpoints(entityUuid)
-    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-    local modifiedHitpoints = modVars.ModifiedHitpoints
-    if modifiedHitpoints and modifiedHitpoints[entityUuid] ~= nil and M.Osi.IsCharacter(entityUuid) == 1 then
+    local records = hitpointsRecords()
+    local record = records[entityUuid]
+    if record and M.Osi.IsCharacter(entityUuid) == 1 then
         local entity = Ext.Entity.Get(entityUuid)
-        local currentMaxHp = entity.Health.MaxHp
-        local currentHp = entity.Health.Hp
-        local multiplier = modifiedHitpoints[entityUuid].multiplier or Settings.HitpointsMultiplier
-        if modifiedHitpoints[entityUuid] == nil then
-            modifiedHitpoints[entityUuid] = {}
+        if entity and entity.Health then
+            local multiplier = record.multiplier or Settings.HitpointsMultiplier
+            local maxHp = entity.Health.MaxHp
+            -- small changes (Aid etc) still carry our multiplier, but if it's back near the unmodified value the game
+            -- recalculated it (level up, gear...) and there's nothing of ours left to undo
+            if math.abs(maxHp - record.maxHp) < math.abs(maxHp - record.maxHp/multiplier) then
+                Session.HitpointsUpdating[entityUuid] = true
+                entity.Health.MaxHp = math.floor(entity.Health.MaxHp/multiplier + 0.5)
+                entity.Health.Hp = math.floor(entity.Health.Hp/multiplier + 0.5)
+                entity:Replicate("Health")
+                Session.HitpointsUpdating[entityUuid] = nil
+            else
+                debugPrint("MaxHp changed since it was modified, dropping record", entityUuid, record.maxHp, entity.Health.MaxHp)
+            end
+            records[entityUuid] = nil
+            saveRecords("ModifiedHitpoints")
         end
-        modifiedHitpoints[entityUuid].updating = true
-        modVars.ModifiedHitpoints = modifiedHitpoints
-        entity.Health.MaxHp = math.floor(currentMaxHp/multiplier + 0.5)
-        entity.Health.Hp = math.floor(currentHp/multiplier + 0.5)
-        entity:Replicate("Health")
-        modifiedHitpoints[entityUuid] = nil
-        modVars.ModifiedHitpoints = modifiedHitpoints
     end
 end
 
 local function modifyHitpoints(entityUuid)
-    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-    if modVars.ModifiedHitpoints == nil then
-        modVars.ModifiedHitpoints = {}
-    end
-    local modifiedHitpoints = modVars.ModifiedHitpoints
-    if M.Osi.IsCharacter(entityUuid) == 1 and M.Osi.IsDead(entityUuid) == 0 and modifiedHitpoints[entityUuid] == nil then
+    local records = hitpointsRecords()
+    if records[entityUuid] == nil and M.Osi.IsCharacter(entityUuid) == 1 and M.Osi.IsDead(entityUuid) == 0 then
         local entity = Ext.Entity.Get(entityUuid)
-        local originalMaxHp = entity.Health.MaxHp
-        local originalHp = entity.Health.Hp
-        if modifiedHitpoints[entityUuid] == nil then
-            modifiedHitpoints[entityUuid] = {}
+        if entity and entity.Health then
+            Session.HitpointsUpdating[entityUuid] = true
+            entity.Health.MaxHp = math.floor(entity.Health.MaxHp*Settings.HitpointsMultiplier + 0.5)
+            entity.Health.Hp = math.floor(entity.Health.Hp*Settings.HitpointsMultiplier + 0.5)
+            entity:Replicate("Health")
+            Session.HitpointsUpdating[entityUuid] = nil
+            records[entityUuid] = {maxHp = entity.Health.MaxHp, multiplier = Settings.HitpointsMultiplier}
+            saveRecords("ModifiedHitpoints")
         end
-        modifiedHitpoints[entityUuid].updating = true
-        modVars.ModifiedHitpoints = modifiedHitpoints
-        entity.Health.MaxHp = math.floor(originalMaxHp*Settings.HitpointsMultiplier + 0.5)
-        entity.Health.Hp = math.floor(originalHp*Settings.HitpointsMultiplier + 0.5)
-        entity:Replicate("Health")
-        modifiedHitpoints = Ext.Vars.GetModVariables(ModuleUUID).ModifiedHitpoints
-        modifiedHitpoints[entityUuid].maxHp = entity.Health.MaxHp
-        modifiedHitpoints[entityUuid].multiplier = Settings.HitpointsMultiplier
-        modVars.ModifiedHitpoints = modifiedHitpoints
+    end
+end
+
+-- revert + modify, unless the record already matches the current multiplier. Saves the mod var writes and
+-- the +1 hp rounding drift from dividing and multiplying again.
+local function refreshHitpoints(entityUuid)
+    local record = hitpointsRecords()[entityUuid]
+    if record and record.multiplier == Settings.HitpointsMultiplier then
+        local entity = Ext.Entity.Get(entityUuid)
+        if entity and entity.Health and entity.Health.MaxHp == record.maxHp then
+            return
+        end
+    end
+    revertHitpoints(entityUuid)
+    modifyHitpoints(entityUuid)
+end
+
+local function onMovementResourceChanged(entity, _, _)
+    local uuid = entity.Uuid.EntityUuid
+    if Session.MovementUpdating[uuid] then
+        return
+    end
+    if Movement.getMovementDistanceMaxAmount(entity) ~= Constants.UNCAPPED_MOVEMENT_DISTANCE then
+        -- something else reset max movement, uncap again from the new value
+        local records = movementRecords()
+        if records[uuid] then
+            debugDump(records[uuid])
+            records[uuid] = nil
+            saveRecords("MovementDistances")
+        end
+        uncapMovementDistance(uuid)
+    end
+end
+
+local function onPartyMemberHealthChanged(entity, _, _)
+    local uuid = entity.Uuid.EntityUuid
+    if Session.HitpointsUpdating[uuid] then
+        return
+    end
+    local records = hitpointsRecords()
+    local record = records[uuid]
+    if record == nil or record.maxHp ~= entity.Health.MaxHp then
+        -- MaxHp got recalculated without our multiplier (or never had it), apply it again
+        if record then
+            debugDump(record)
+            records[uuid] = nil
+            saveRecords("ModifiedHitpoints")
+        end
+        modifyHitpoints(uuid)
     end
 end
 
@@ -401,25 +482,7 @@ local function uncapMovementDistances()
             if Session.MovementResourceListeners[entityUuid] ~= nil then
                 Ext.Entity.Unsubscribe(Session.MovementResourceListeners[entityUuid])
             end
-            Session.MovementResourceListeners[entityUuid] = Ext.Entity.Subscribe("ActionResources", function (entity, _, _)
-                local uuid = entity.Uuid.EntityUuid
-                local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-                local movementDistances = modVars.MovementDistances
-                if movementDistances and movementDistances[uuid] ~= nil and Constants.UNCAPPED_MOVEMENT_DISTANCE ~= Movement.getMovementDistanceMaxAmount(entity) then
-                    debugDump(movementDistances[uuid])
-                    if movementDistances[uuid].updating == false then
-                        -- External change detected; re-apply modifications
-                        movementDistances[uuid] = nil
-                        modVars.MovementDistances = movementDistances
-                        uncapMovementDistance(uuid)
-                    end
-                end
-                modVars = Ext.Vars.GetModVariables(ModuleUUID)
-                movementDistances = modVars.MovementDistances
-                movementDistances[uuid] = movementDistances[uuid] or {}
-                movementDistances[uuid].updating = false
-                modVars.MovementDistances = movementDistances
-            end, Ext.Entity.Get(entityUuid))
+            Session.MovementResourceListeners[entityUuid] = Ext.Entity.Subscribe("ActionResources", onMovementResourceChanged, Ext.Entity.Get(entityUuid))
         else
             print("WARN brawler uuid or entity not found, what happened here?", entityUuid, M.Utils.getDisplayName(entityUuid))
         end
@@ -429,64 +492,44 @@ end
 local function setupPartyMembersHitpoints()
     for partyMemberUuid, _ in pairs(Session.Players) do
         if Ext.Entity.Get(partyMemberUuid) then
-            revertHitpoints(partyMemberUuid)
-            modifyHitpoints(partyMemberUuid)
+            refreshHitpoints(partyMemberUuid)
             if Session.PartyMembersHitpointsListeners[partyMemberUuid] ~= nil then
                 Ext.Entity.Unsubscribe(Session.PartyMembersHitpointsListeners[partyMemberUuid])
             end
-            Session.PartyMembersHitpointsListeners[partyMemberUuid] = Ext.Entity.Subscribe("Health", function (entity, _, _)
-                local uuid = entity.Uuid.EntityUuid
-                local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-                local modifiedHitpoints = modVars.ModifiedHitpoints
-                if modifiedHitpoints and modifiedHitpoints[uuid] ~= nil and modifiedHitpoints[uuid].maxHp ~= entity.Health.MaxHp then
-                    debugDump(modifiedHitpoints[uuid])
-                    if modifiedHitpoints[uuid].updating == false then
-                        -- External change detected; re-apply modifications
-                        modifiedHitpoints[uuid] = nil
-                        modVars.ModifiedHitpoints = modifiedHitpoints
-                        modifyHitpoints(uuid)
-                    end
-                end
-                modVars = Ext.Vars.GetModVariables(ModuleUUID)
-                modifiedHitpoints = modVars.ModifiedHitpoints
-                modifiedHitpoints[uuid] = modifiedHitpoints[uuid] or {}
-                modifiedHitpoints[uuid].updating = false
-                modVars.ModifiedHitpoints = modifiedHitpoints
-            end, Ext.Entity.Get(partyMemberUuid))
+            Session.PartyMembersHitpointsListeners[partyMemberUuid] = Ext.Entity.Subscribe("Health", onPartyMemberHealthChanged, Ext.Entity.Get(partyMemberUuid))
         else
-            print("WARN party member uuid or entity not found, what happened here?")
-            _D(partyMember)
+            print("WARN party member uuid or entity not found, what happened here?", partyMemberUuid)
         end
     end
 end
 
 local function recapMovementDistances()
-    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-    if modVars.MovementDistances and next(modVars.MovementDistances) ~= nil then
-        -- Snapshot UUIDs first since capMovementDistance mutates modVars.MovementDistances
-        local uuids = {}
-        for uuid, _ in pairs(modVars.MovementDistances) do
-            table.insert(uuids, uuid)
-        end
-        for _, uuid in ipairs(uuids) do
-            capMovementDistance(uuid)
-        end
+    -- copy the keys first, capMovementDistance removes records as it goes
+    local uuids = {}
+    for uuid, _ in pairs(movementRecords()) do
+        table.insert(uuids, uuid)
+    end
+    for _, uuid in ipairs(uuids) do
+        capMovementDistance(uuid)
     end
     for _, listener in pairs(Session.MovementResourceListeners) do
         Ext.Entity.Unsubscribe(listener)
     end
+    Session.MovementResourceListeners = {}
 end
 
 local function revertAllModifiedHitpoints()
-    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-    if modVars.ModifiedHitpoints and next(modVars.ModifiedHitpoints) ~= nil then
-        for uuid, _ in pairs(modVars.ModifiedHitpoints) do
-            revertHitpoints(uuid)
-        end
+    local uuids = {}
+    for uuid, _ in pairs(hitpointsRecords()) do
+        table.insert(uuids, uuid)
+    end
+    for _, uuid in ipairs(uuids) do
+        revertHitpoints(uuid)
     end
     for _, listener in pairs(Session.PartyMembersHitpointsListeners) do
         Ext.Entity.Unsubscribe(listener)
     end
+    Session.PartyMembersHitpointsListeners = {}
 end
 
 local function setMaxPartySize()
@@ -574,8 +617,10 @@ return {
     disableDynamicCombatCamera = disableDynamicCombatCamera,
     isPartyInRealTime = isPartyInRealTime,
     hasDirectHeal = hasDirectHeal,
+    reloadRecords = reloadRecords,
     revertHitpoints = revertHitpoints,
     modifyHitpoints = modifyHitpoints,
+    refreshHitpoints = refreshHitpoints,
     setupPartyMembersHitpoints = setupPartyMembersHitpoints,
     revertAllModifiedHitpoints = revertAllModifiedHitpoints,
     capMovementDistance = capMovementDistance,
