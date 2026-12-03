@@ -196,9 +196,38 @@ local function isWeaponOrUnarmed(value)
 end
 
 -- Damage/heal formulas get compiled once and evaluated per caster, since they depend on the caster's level and
--- ability mods. Anything we don't know (weapon damage, LevelMapValue(SneakAttack)...) counts as 0.
+-- ability mods. Anything we don't know (weapon damage...) counts as 0.
 local casterVars = {}
-local formulaEnv = setmetatable({max = math.max, min = math.min}, {__index = function (_, k)
+local levelMaps
+
+-- LevelMapValue(SneakAttack) and the like, the average at the caster's level
+local function levelMapValue(name)
+    if not levelMaps then
+        levelMaps = {}
+        for _, id in ipairs(Ext.StaticData.GetAll("LevelMap")) do
+            local map = Ext.StaticData.Get(id, "LevelMap")
+            if map then
+                levelMaps[tostring(map.Name)] = map
+            end
+        end
+    end
+    local map = levelMaps[name]
+    if not map then
+        return 0
+    end
+    local ok, value = pcall(function ()
+        local values = map.LevelMaps
+        local entry = values[math.max(1, math.min(casterVars.Level or 1, #values))]
+        if type(entry) == "number" then
+            return entry
+        end
+        local sides = tonumber(tostring(entry.DiceValue):match("%d+"))
+        return entry.AmountOfDices*(sides + 1)/2
+    end)
+    return ok and tonumber(value) or tonumber(map.FallbackValue) or 0
+end
+
+local formulaEnv = setmetatable({max = math.max, min = math.min, LMV = levelMapValue}, {__index = function (_, k)
     return casterVars[k] or 0
 end})
 local compiledFormulas = {}
@@ -217,6 +246,7 @@ local function compileFormula(expr)
     end
     local dice = 0
     local str = substituteCantripDice(expr)
+        :gsub("LevelMapValue%(([%w_]+)%)", 'LMV("%1")')
         :gsub("ClassLevel%(%w*%)", "Level")
         :gsub("ClassLevel", "Level")
         :gsub("CharacterLevel", "Level")
@@ -246,8 +276,9 @@ local function parseTooltipDamage(damageString)
     damageString = substituteCantripDice(damageString)
     local isWeaponOrUnarmedDamage = false
     local formulas = {}
-    for rawArg in damageString:gmatch("DealDamage%(([^%)]+)%)") do
-        local damageValue = rawArg:match("([^,]+)")
+    -- balanced, LevelMapValue(X) has brackets of its own
+    for rawArg in damageString:gmatch("DealDamage(%b())") do
+        local damageValue = rawArg:sub(2, -2):match("([^,]+)")
         if damageValue then
             if isWeaponOrUnarmed(damageValue) then
                 isWeaponOrUnarmedDamage = true
