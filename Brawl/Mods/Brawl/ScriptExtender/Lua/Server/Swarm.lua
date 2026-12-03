@@ -915,6 +915,8 @@ local function onCombatEnded()
     State.Session.PerPlayerSlots = nil
     State.Session.PerPlayerCursor = 0
     State.Session.SwarmCurrentRoundMode = nil
+    State.Session.SwarmTurnActive = false
+    resetChunkState()
     TurnOrder.clearAllNaturalInitiative()
     cancelTimers()
     Leaderboard.dumpToConsole()
