@@ -174,6 +174,10 @@ local function isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isS
     if M.Utils.startsWith(spellName, "Shout_DivineIntervention_") then
         return false
     end
+    -- barbarians kept ending their own rage and paying for a new one
+    if M.Utils.startsWith(spellName, "Shout_EndRage") then
+        return false
+    end
     -- If we're silenced, we can't use spells that have a verbal component
     if isSilenced and spell.hasVerbalComponent then
         return false
@@ -245,6 +249,9 @@ local function isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilen
     end
     -- would just fail to cast on anyone else
     if spell.isSelfOnly and uuid ~= targetUuid then
+        return false
+    end
+    if M.Utils.startsWith(spellName, "Shout_EndRage") then
         return false
     end
     if spell.level > 9 then

@@ -164,8 +164,8 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
             end
         end
     end
-    -- Rage check for barbarians: if rage is available and we're not already raging, then we should use it
-    if State.Settings.TurnBasedSwarmMode and Pick.shouldRage(brawler.uuid, brawler.rage) then
+    -- barbarians rage first if they can, in real time too
+    if Pick.shouldRage(brawler.uuid, brawler.rage) then
         return Actions.startRage(brawler.uuid, brawler.rage, onSubmitted, onCompleted, onFailed)
     end
     -- Aura check for Paladins: auras should always be on, if available
