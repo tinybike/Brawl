@@ -385,10 +385,11 @@ local function onDownedChanged(character, isDowned)
     debugPrint("DownedChanged", character, isDowned, uuid)
     local player = State.Session.Players[uuid]
     if player then
-        if isDowned == 1 and State.Settings.AutoPauseOnDowned and player.isControllingDirectly then
+        -- the game won't put a downed character in turn based mode, so pausing just them did nothing. Pause everyone
+        if isDowned == 1 and State.Settings.AutoPauseOnDowned and player.isControllingDirectly and not Pause.isPartyInFTB() then
             local brawler = M.Roster.getBrawlerByUuid(uuid)
             if brawler and not brawler.isPaused then
-                Osi.ForceTurnBasedMode(uuid, 1)
+                Pause.allEnterFTB()
             end
         end
         if isDowned == 0 then

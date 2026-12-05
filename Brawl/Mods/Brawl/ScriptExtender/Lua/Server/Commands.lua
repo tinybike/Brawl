@@ -1053,7 +1053,13 @@ return {
         SetSharedCampChestAccess = onSetSharedCampChestAccess,
         SetCharacterArchetype = onSetCharacterArchetype,
         ExitFTB = function (_) Pause.allExitFTB() end,
-        EnterFTB = function (_) Pause.allEnterFTB() end,
+        -- the client decides by its selected character, which isn't paused if it's downed. Unpause in that case
+        EnterFTB = function (_)
+            if Pause.isPartyInFTB() and next(M.Roster.getBrawlers()) then
+                return Pause.allExitFTB()
+            end
+            Pause.allEnterFTB()
+        end,
         APoCSCameraReady = function (_) RT.onAPoCSCameraReady() end,
         ClickPosition = onClickPosition,
         CancelQueuedMovement = onCancelQueuedMovement,
