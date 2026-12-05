@@ -667,17 +667,32 @@ local function hasActiveSpeedBoostStatus(uuid)
     return false
 end
 
--- The character template gets saved, so a reload or reset in the middle of a boost used to bake it in for good.
--- The root template comes from the pak and we never write to it, so if the base is way above it (dash/haste
--- leftovers, they compound) put it back. Some characters are legitimately a bit faster than their root, leave those.
-local function getBaseSpeeds(uuid, template)
+-- The character template gets saved, so a reload in the middle of a boost would bake it in. The speeds from
+-- before the boost go in a mod var that's saved along with it, so they come back after a reload too.
+local function savedBaseSpeeds()
+    return Ext.Vars.GetModVariables(ModuleUUID).BaseSpeeds or {}
+end
+
+local function saveBaseSpeed(uuid, speeds)
+    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
+    local saved = modVars.BaseSpeeds or {}
+    if saved[uuid] == nil and speeds == nil then
+        return
+    end
+    saved[uuid] = speeds
+    modVars.BaseSpeeds = saved
+end
+
+-- Versions before 2.2.3 had no saved base, so a leftover boost could only be spotted against the root template.
+-- That also undid speed mods that raise the character's own template, so it only runs once per save now.
+local function getBaseSpeeds(uuid, template, migrate)
     local sprint, run = template.MovementSpeedSprint, template.MovementSpeedRun
-    local cached = State.Session.DashSpeedBoosts[uuid]
+    local cached = State.Session.DashSpeedBoosts[uuid] or savedBaseSpeeds()[uuid]
     if cached then
-        sprint, run = cached.Sprint, cached.Run
+        return cached.Sprint, cached.Run
     end
     local rootId = template.TemplateName
-    if rootId and rootId ~= "" and rootId ~= template.Id then
+    if migrate and rootId and rootId ~= "" and rootId ~= template.Id then
         local root = Ext.Template.GetRootTemplate(rootId)
         if root and root.MovementSpeedRun and root.MovementSpeedRun > 0 and run > root.MovementSpeedRun*1.45 then
             sprint = math.min(sprint, root.MovementSpeedSprint)
@@ -687,19 +702,21 @@ local function getBaseSpeeds(uuid, template)
     return sprint, run
 end
 
-local function updateSpeedBoost(uuid)
+local function updateSpeedBoost(uuid, migrate)
     local entity = Ext.Entity.Get(uuid)
     if not entity or not entity.ServerCharacter or not entity.ServerCharacter.Template then return end
     local template = entity.ServerCharacter.Template
-    local sprint, run = getBaseSpeeds(uuid, template)
+    local sprint, run = getBaseSpeeds(uuid, template, migrate)
     local multiplier = computeSpeedMultiplier(uuid)
     if multiplier <= 1.0 then
         template.MovementSpeedSprint = sprint
         template.MovementSpeedRun = run
         State.Session.DashSpeedBoosts[uuid] = nil
+        saveBaseSpeed(uuid, nil)
         debugPrint("Speed boost removed from", uuid)
     else
         State.Session.DashSpeedBoosts[uuid] = {Sprint = sprint, Run = run}
+        saveBaseSpeed(uuid, {Sprint = sprint, Run = run})
         template.MovementSpeedSprint = sprint * multiplier
         template.MovementSpeedRun = run * multiplier
         debugPrint("Speed boost updated for", uuid, multiplier)
@@ -711,6 +728,11 @@ local function removeAllDashSpeedBoosts()
     for uuid, _ in pairs(State.Session.DashSpeedBoosts) do
         table.insert(uuids, uuid)
     end
+    for uuid, _ in pairs(savedBaseSpeeds()) do
+        if not State.Session.DashSpeedBoosts[uuid] then
+            table.insert(uuids, uuid)
+        end
+    end
     for _, uuid in ipairs(uuids) do
         local entity = Ext.Entity.Get(uuid)
         if entity and entity.ServerCharacter and entity.ServerCharacter.Template then
@@ -718,6 +740,9 @@ local function removeAllDashSpeedBoosts()
             template.MovementSpeedSprint, template.MovementSpeedRun = getBaseSpeeds(uuid, template)
         end
         State.Session.DashSpeedBoosts[uuid] = nil
+    end
+    if next(savedBaseSpeeds()) then
+        Ext.Vars.GetModVariables(ModuleUUID).BaseSpeeds = {}
     end
 end
 

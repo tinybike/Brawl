@@ -37,10 +37,12 @@ local function onStarted(level)
     State.setIsControllingDirectly()
     Movement.setMovementSpeedThresholds()
     State.setupPartyMembersHitpoints()
-    -- older versions could leave dash/haste speed baked into the party's templates
+    -- puts back speeds a reload mid-boost left behind. Saves from before 2.2.3 get one root template check
+    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
     for uuid, _ in pairs(State.Session.Players or {}) do
-        Movement.updateSpeedBoost(uuid)
+        Movement.updateSpeedBoost(uuid, not modVars.SpeedsMigrated)
     end
+    modVars.SpeedsMigrated = true
     TurnOrder.sweepHelpers()
     Roster.initBrawlers(level)
     State.capIdleNpcs()
