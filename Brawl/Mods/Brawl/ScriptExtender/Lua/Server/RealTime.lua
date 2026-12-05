@@ -59,6 +59,9 @@ local function pulseAction(brawler)
             end
             brawler.suppressPulseEventUuid = nil
         end
+        if M.Osi.IsPlayer(brawler.uuid) == 0 and Movement.approachCommander(brawler.uuid) then
+            return
+        end
         if not Utils.canAct(brawler.uuid) or brawler.isPaused or (State.isPlayerControllingDirectly(brawler.uuid) and not State.Settings.FullAuto) then
             return
         end

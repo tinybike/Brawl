@@ -320,6 +320,26 @@ local function moveToDistanceFromTarget(moverUuid, targetUuid, goalDistance, onC
     end
 end
 
+-- Command: Approach makes the target walk up to the caster. The game's AI does that on its own
+-- turn, but Brawl runs the turns, so nobody was doing it.
+local function approachCommander(uuid)
+    if M.Osi.HasActiveStatus(uuid, "COMMAND_APPROACH") ~= 1 then
+        return false
+    end
+    local entity = Ext.Entity.Get(uuid)
+    local statuses = entity and entity.ServerCharacter and entity.ServerCharacter.StatusManager.Statuses or {}
+    for _, status in ipairs(statuses) do
+        local caster = status.StatusId == "COMMAND_APPROACH" and status.CauseGUID
+        if caster and caster ~= "" then
+            if M.Osi.GetDistanceTo(uuid, caster) > 2 then
+                moveToDistanceFromTarget(uuid, caster, 1.5)
+            end
+            return true
+        end
+    end
+    return false
+end
+
 local function holdPosition(entityUuid)
     if not M.Utils.isPlayerOrAlly(entityUuid) then
         -- Example monk looping animations (can these be interruptable?)
@@ -729,6 +749,7 @@ return {
     moveCompanionsToTargetUuid = moveCompanionsToTargetUuid,
     calculateEnRouteCoords = calculateEnRouteCoords,
     moveToDistanceFromTarget = moveToDistanceFromTarget,
+    approachCommander = approachCommander,
     calculateJumpDistance = calculateJumpDistance,
     moveIntoPositionForSpell = moveIntoPositionForSpell,
     holdPosition = holdPosition,

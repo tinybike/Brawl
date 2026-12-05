@@ -599,7 +599,8 @@ singleCharacterTurn = function (run, brawler, brawlerIndex)
         debugPrint("setting temporary hostile", brawler.displayName, uuid, hostCharacterUuid)
         Osi.SetRelationTemporaryHostile(uuid, hostCharacterUuid)
     end
-    if State.Session.Players[uuid] or M.State.isToTCombatHelper(uuid) or not M.Utils.canAct(uuid) then
+    local commanded = not State.Session.Players[uuid] and Movement.approachCommander(uuid)
+    if commanded or State.Session.Players[uuid] or M.State.isToTCombatHelper(uuid) or not M.Utils.canAct(uuid) then
         debugPrint("don't take turn", uuid, brawler.displayName)
         State.Session.SwarmTurnComplete[uuid] = true
         -- For non-acting enemies (e.g., banished) we still need to signal the engine that their turn was "processed" so it advances per-turn status durations
