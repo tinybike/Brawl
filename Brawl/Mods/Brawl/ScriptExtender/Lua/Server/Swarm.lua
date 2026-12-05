@@ -17,7 +17,13 @@ local advanceSlots
 -- SwarmTurnActive and SwarmActors just mirror the current run for code outside this file.
 
 local function isExcludedFromSwarmAI(uuid)
-    return (M.Osi.GetActiveArchetype(uuid) == "dragon") or M.Utils.isExcludedEnemyTier(uuid)
+    if M.Osi.GetActiveArchetype(uuid) == "dragon" or M.Utils.isExcludedEnemyTier(uuid) then
+        return true
+    end
+    -- NPCs fighting on our side (grove defenders, the flayer on the nautiloid...) used to get swarmed along with
+    -- the enemies. Let the game play them on their own turn. ToT makes them hostile in singleCharacterTurn, skip that
+    return not M.Utils.isToT() and M.Osi.IsPartyMember(uuid, 1) == 0 and not M.Utils.isCombatHelper(uuid)
+        and not M.Utils.isPugnacious(uuid)
 end
 
 local function isControlledByDefaultAI(uuid)
@@ -1108,7 +1114,9 @@ local function onServerInterruptUsed(entity, label, component)
                 if interruptEvent.Target and interruptEvent.Target.Uuid and interruptEvent.Target.Uuid.EntityUuid then
                     local targetUuid = interruptEvent.Target.Uuid.EntityUuid
                     debugPrint("interrupted:", targetUuid)
-                    if State.Session.ActionsInProgress[targetUuid] then
+                    -- the table stays behind empty once its actions finish, so check there's really one going
+                    local inProgress = State.Session.ActionsInProgress[targetUuid]
+                    if inProgress and next(inProgress) then
                         local brawler = M.Roster.getBrawlerByUuid(targetUuid)
                         if brawler then
                             swarmAction(brawler, State.Session.SwarmActors)

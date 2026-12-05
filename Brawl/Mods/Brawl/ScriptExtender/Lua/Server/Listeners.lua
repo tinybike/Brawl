@@ -116,6 +116,11 @@ local function onCombatRoundStarted(combatGuid, round)
     State.Session.ReactionInterruptLoopDetected = {}
     debugPrint(string.format("CombatRoundStarted round=%d", round or -1))
     if State.Settings.TurnBasedSwarmMode then
+        -- a side fight with none of the party in it (spawns fighting bystanders) has its own rounds, and each one
+        -- refilled every enemy's actions and started another swarm turn, so enemies attacked again and again
+        if Osi.CombatGetInvolvedPlayer(combatGuid, 1) == nil then
+            return
+        end
         Swarm.Listeners.onCombatRoundStarted(round)
     else
         RT.Listeners.onCombatRoundStarted(combatGuid, round)
