@@ -9,8 +9,8 @@ local function sendSelectCharacter(uuid, reason)
     if not uuid then
         return
     end
-    if Osi.IsDead(uuid) == 1 then
-        debugPrint("sendSelectCharacter skipped, target dead", uuid, reason)
+    if Osi.IsDead(uuid) == 1 or M.Utils.isDowned(uuid) then
+        debugPrint("sendSelectCharacter skipped, target dead or downed", uuid, reason)
         return
     end
     local userId = State.Session.Players[uuid] and State.Session.Players[uuid].userId
@@ -233,17 +233,17 @@ local function nextCombatRound()
                 end
             end
         end
-        -- Pre-emptive: re-affirm SelectCharacter for each user's intended char right before the round-turnover mutations.  Skip for users with a
-        -- recent GainedControl (within RECENT_CLICK_WINDOW_MS) - their click is fresh and we shouldn't override it; let the engine settle naturally.
-        local now = Ext.Utils.MonotonicTime()
-        local RECENT_CLICK_WINDOW_MS = 500
+        -- Selecting every round recentred everyone's camera on their character each round. Only put the selection
+        -- back if the turnover below actually moves it (onGainedControl checks against this)
+        local expected = {}
         for userId, intendedUuid in pairs(intendedByUser) do
-            local lastClickAt = State.Session.LastGainedControlAt and State.Session.LastGainedControlAt[userId]
-            if lastClickAt and (now - lastClickAt) < RECENT_CLICK_WINDOW_MS then
-                debugPrint("preRoundTurnover skip, recent click", userId, now - lastClickAt)
-            else
-                sendSelectCharacter(intendedUuid, "RT.preRoundTurnover")
+            if not M.Utils.isDowned(intendedUuid) then
+                expected[userId] = intendedUuid
             end
+        end
+        if next(expected) then
+            State.Session.ExpectedControlled = expected
+            State.Session.ExpectedControlledExpiresAt = Ext.Utils.MonotonicTime() + 1500
         end
         Ext.ServerNet.BroadcastMessage("NextCombatRound", "")
         for uuid, _ in pairs(M.Roster.getBrawlers()) do
