@@ -14,6 +14,7 @@ local Settings = {
     HitpointsMultiplier = 1.0,
     CompanionTactics = "Balanced",
     DefensiveTacticsMaxDistance = 15,
+    HelpDowned = "Always",
     CompanionAIMaxSpellLevel = 0,
     HogwildMode = false,
     MaxPartySize = 4,
@@ -39,6 +40,7 @@ if MCM then
     Settings.HitpointsMultiplier = MCM.Get("hitpoints_multiplier")
     Settings.CompanionTactics = MCM.Get("companion_tactics")
     Settings.DefensiveTacticsMaxDistance = MCM.Get("defensive_tactics_max_distance")
+    Settings.HelpDowned = MCM.Get("help_downed") or "Always"
     Settings.CompanionAIMaxSpellLevel = MCM.Get("companion_ai_max_spell_level")
     Settings.HogwildMode = MCM.Get("hogwild_mode")
     Settings.MaxPartySize = MCM.Get("max_party_size")

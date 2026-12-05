@@ -127,6 +127,17 @@ local function playedByGameAI(uuid)
     return false
 end
 
+local function willHelp(brawler)
+    local mode = State.Settings.HelpDowned
+    if mode == "Never" then return false end
+    if mode == "Not on Offense" then return State.Settings.CompanionTactics ~= "Offense" end
+    if mode == "Healers only" then
+        local a = brawler.archetype or State.getArchetype(brawler.uuid) or ""
+        return a:find("healer", 1, true) ~= nil
+    end
+    return true
+end
+
 local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     onSubmitted = onSubmitted or Utils.noop
     onCompleted = onCompleted or Utils.noop
@@ -140,9 +151,7 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     if State.Settings.TurnBasedSwarmMode and M.Osi.IsPartyMember(brawler.uuid, 1) == 1 and playedByGameAI(brawler.uuid) then
         return onFailed("the game's AI is playing this one")
     end
-    -- NB: should this change depending on offensive/defensive tactics? should this be a setting to enable disable?
-    --     should this generally be handled by the healing logic, instead of special-casing it here?
-    if M.Utils.isPlayerOrAlly(brawler.uuid) and not bonusActionOnly then
+    if M.Utils.isPlayerOrAlly(brawler.uuid) and not bonusActionOnly and willHelp(brawler) then
         local players = State.Session.Players
         for playerUuid, player in pairs(players) do
             if not player.isBeingHelped and brawler.uuid ~= playerUuid and M.Utils.isDowned(playerUuid) and M.Osi.GetDistanceTo(playerUuid, brawler.uuid) < Constants.HELP_DOWNED_MAX_RANGE then

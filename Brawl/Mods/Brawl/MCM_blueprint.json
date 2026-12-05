@@ -77,6 +77,14 @@
                             "Description": "If Companion Tactics is set to 'Balanced' or 'Defense', AI-controlled party members will only engage enemies that are within this distance of the nearest party member or the player, respectively",
                             "Handles": {"DescriptionHandle": "hf781ea2ag4572g44eaga1b9g27f7490b78b2", "NameHandle": "h4bbbab16g51e8g4671g847agdf9ea4352e39"}
                         }, {
+                            "Id": "help_downed",
+                            "Name": "Help Downed Allies",
+                            "Type": "enum",
+                            "Default": "Always",
+                            "Options": {"Choices": ["Always", "Not on Offense", "Healers only", "Never"]},
+                            "Description": "Whether AI-controlled party members drop what they're doing to run over and Help a downed ally.  Always: anyone within 20m goes.  Not on Offense: same, except when Companion Tactics is set to Offense.  Healers only: only healer archetypes go.  Never: they keep fighting and leave it to you.",
+                            "Handles": {"DescriptionHandle": "h06956cb4g2edeg4e8cg800eg4f52ccf1e855", "NameHandle": "hefe7db4cg64cag4a34ga1bfg091378b7acab"}
+                        }, {
                             "Id": "companion_ai_max_spell_level",
                             "Name": "Companion AI Maximum Allowed Spell Level",
                             "Type": "int",

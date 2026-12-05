@@ -1083,6 +1083,7 @@ return {
         active_character_archetype = onMCMActiveCharacterArchetype,
         companion_tactics = function (v) State.Settings.CompanionTactics = v end,
         defensive_tactics_max_distance = function (v) State.Settings.DefensiveTacticsMaxDistance = v end,
+        help_downed = function (v) State.Settings.HelpDowned = v end,
         companion_ai_max_spell_level = function (v) State.Settings.CompanionAIMaxSpellLevel = v end,
         hogwild_mode = function (v) State.Settings.HogwildMode = v end,
         max_party_size = onMCMMaxPartySize,
