@@ -17,13 +17,7 @@ local advanceSlots
 -- SwarmTurnActive and SwarmActors just mirror the current run for code outside this file.
 
 local function isExcludedFromSwarmAI(uuid)
-    if M.Osi.GetActiveArchetype(uuid) == "dragon" or M.Utils.isExcludedEnemyTier(uuid) then
-        return true
-    end
-    -- NPCs fighting on our side (grove defenders, the flayer on the nautiloid...) used to get swarmed along with
-    -- the enemies. Let the game play them on their own turn. ToT makes them hostile in singleCharacterTurn, skip that
-    return not M.Utils.isToT() and M.Osi.IsPartyMember(uuid, 1) == 0 and not M.Utils.isCombatHelper(uuid)
-        and not M.Utils.isPugnacious(uuid)
+    return (M.Osi.GetActiveArchetype(uuid) == "dragon") or M.Utils.isExcludedEnemyTier(uuid)
 end
 
 local function isControlledByDefaultAI(uuid)
@@ -606,7 +600,11 @@ singleCharacterTurn = function (run, brawler, brawlerIndex)
         Osi.SetRelationTemporaryHostile(uuid, hostCharacterUuid)
     end
     local commanded = not State.Session.Players[uuid] and Movement.approachCommander(uuid)
-    if commanded or State.Session.Players[uuid] or M.State.isToTCombatHelper(uuid) or not M.Utils.canAct(uuid) then
+    -- bystanders caught in the fight (not hostile, not on our side) went with the enemy swarm and ran around
+    -- eating attacks of opportunity. They just pass now. Handing them to the game's AI made every round crawl
+    local bystander = not M.Utils.isToT() and not State.Session.Players[uuid] and not M.Utils.isCombatHelper(uuid)
+        and not M.Utils.isPugnacious(uuid) and not M.Utils.isPlayerOrAlly(uuid)
+    if commanded or bystander or State.Session.Players[uuid] or M.State.isToTCombatHelper(uuid) or not M.Utils.canAct(uuid) then
         debugPrint("don't take turn", uuid, brawler.displayName)
         State.Session.SwarmTurnComplete[uuid] = true
         -- For non-acting enemies (e.g., banished) we still need to signal the engine that their turn was "processed" so it advances per-turn status durations
