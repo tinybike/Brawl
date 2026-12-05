@@ -49,8 +49,23 @@ local function stopAllPulseActions()
     end
 end
 
+-- party members, plus summons from other mods that never join the party (5e Spells shadows, Pactbound familiars)
+local function isCompanion(uuid)
+    if State.Session.Players[uuid] then
+        return true
+    end
+    if M.Osi.IsSummon(uuid) ~= 1 then
+        return false
+    end
+    local owner = Osi.CharacterGetOwner(uuid)
+    return owner ~= nil and State.Session.Players[M.Osi.GetUUID(owner)] ~= nil
+end
+
 local function pulseAction(brawler)
     if brawler and brawler.uuid then
+        if not State.Settings.CompanionAIEnabled and isCompanion(brawler.uuid) then
+            return stopPulseAction(brawler)
+        end
         -- If a "strict move" is happening (e.g., On Me, Move Party) then the pulse must not engage while a user-issued strict move is in flight.
         -- Clears once the movement exits ActiveMovements (natural arrival, timeout, or force-clear).
         if brawler.suppressPulseEventUuid then
@@ -79,7 +94,7 @@ local function pulseAction(brawler)
 end
 
 local function startPulseAction(brawler, initialDelay)
-    if State.Session.Players[brawler.uuid] and not State.Settings.CompanionAIEnabled then
+    if not State.Settings.CompanionAIEnabled and isCompanion(brawler.uuid) then
         return false
     end
     if Constants.IS_TRAINING_DUMMY[brawler.uuid] then
@@ -711,6 +726,7 @@ return {
     joinCombat = joinCombat,
     nextCombatRound = nextCombatRound,
     sendSelectCharacter = sendSelectCharacter,
+    isCompanion = isCompanion,
     Timers = {
         stopPulseAction = stopPulseAction,
         stopAllPulseActions = stopAllPulseActions,

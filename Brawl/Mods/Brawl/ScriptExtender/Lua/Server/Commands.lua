@@ -90,12 +90,10 @@ end
 local function disableCompanionAI()
     debugPrint("companion ai disabled")
     State.Settings.CompanionAIEnabled = false
-    local players = State.Session.Players
-    for playerUuid, player in pairs(players) do
-        local level = M.Osi.GetRegion(playerUuid)
-        if level and State.Session.Brawlers and State.Session.Brawlers[level] and State.Session.Brawlers[level][playerUuid] then
-            Utils.clearOsirisQueue(playerUuid)
-            RT.Timers.stopPulseAction(State.Session.Brawlers[level][playerUuid])
+    for uuid, brawler in pairs(M.Roster.getBrawlers()) do
+        if RT.isCompanion(uuid) then
+            Utils.clearOsirisQueue(uuid)
+            RT.Timers.stopPulseAction(brawler)
         end
     end
     modStatusMessage("Companion AI Disabled")
