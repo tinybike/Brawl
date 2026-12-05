@@ -233,8 +233,8 @@ local function nextCombatRound()
                 end
             end
         end
-        -- Selecting every round recentred everyone's camera on their character each round. Only put the selection
-        -- back if the turnover below actually moves it (onGainedControl checks against this)
+        -- Selecting every round could pull the camera back to the character (camera snap reports). Only put the
+        -- selection back if the turnover below actually moves it (onGainedControl checks against this)
         local expected = {}
         for userId, intendedUuid in pairs(intendedByUser) do
             if not M.Utils.isDowned(intendedUuid) then

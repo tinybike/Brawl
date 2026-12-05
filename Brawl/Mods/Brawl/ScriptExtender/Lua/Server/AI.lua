@@ -26,6 +26,16 @@ local function actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted,
         debugPrint("***No hostile actions available for", brawler.uuid, brawler.displayName, bonusActionOnly)
         return onFailed("no hostile actions found")
     end
+    -- in real time a ranged character whose shot got blocked (darkness, fog, a wall) could pick a melee attack and
+    -- run all the way over. Skip this pulse, shooting into the cloud is still fine
+    if not State.Settings.TurnBasedSwarmMode and not M.Utils.isMeleeArchetype(brawler.archetype or "")
+            and distanceToTarget > M.Utils.getMeleeWeaponRange(brawler.uuid) + 1
+            and M.Osi.HasLineOfSight(brawler.uuid, target.uuid) == 0 then
+        local spell = M.Spells.getSpellByName(actionToTake)
+        if spell and spell.targetRadius == "MeleeMainWeaponRange" then
+            return onFailed("no line of sight")
+        end
+    end
     brawler.targetUuid = target.uuid -- or in onSubmitted?
     Movement.moveIntoPositionForSpell(brawler.uuid, target.uuid, actionToTake, bonusActionOnly, function ()
         debugPrint(brawler.displayName, "movement completed (hostile)", target.displayName, actionToTake)
