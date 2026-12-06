@@ -161,9 +161,9 @@ local function getEnemyList(isBeforePlayer)
     local enemyList = {}
     local excludedEnemyList = {}
     local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups then
+    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS] then
         local playerGroupFound = false
-        for i, group in ipairs(combatEntity.TurnOrder.Groups) do
+        for i, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
             if group.IsPlayer then
                 debugPrint("got to player group", i)
                 playerGroupFound = true
@@ -310,11 +310,13 @@ local function resetSwarmTurnComplete(swarmActors)
 end
 
 local function isChunkDone(chunkIndex)
-    if not State.Session.BrawlerChunks[chunkIndex] then
+    local chunk = State.Session.BrawlerChunks and State.Session.BrawlerChunks[chunkIndex]
+    if not chunk then
         debugPrint("error, chunk not found", chunkIndex)
         debugDump(State.Session.BrawlerChunks)
+        return true
     end
-    for uuid in pairs(State.Session.BrawlerChunks[chunkIndex]) do
+    for uuid in pairs(chunk) do
         if not State.Session.SwarmTurnComplete[uuid] then
             return false
         end
@@ -448,8 +450,8 @@ end
 
 local function requestedEndTurn(uuid)
     local entity = Ext.Entity.Get(uuid)
-    debugPrint("Requested end turn?", M.Utils.getDisplayName(uuid), entity.TurnBased.RequestedEndTurn)
     if entity and entity.TurnBased then
+        debugPrint("Requested end turn?", M.Utils.getDisplayName(uuid), entity.TurnBased.RequestedEndTurn)
         return entity.TurnBased.RequestedEndTurn
     end
     return false
@@ -638,7 +640,7 @@ singleCharacterTurn = function (brawler, brawlerIndex, swarmActors)
     State.Session.SwarmBrawlerIndexDelay[brawler.uuid] = Ext.Timer.WaitFor(brawlerIndex*200, function ()
         State.Session.SwarmBrawlerIndexDelay[brawler.uuid] = nil
         if not State.Session.SwarmTurnActive then
-            return Swarm.onTurnEnded(brawler.uuid)
+            return Swarm.Listeners.onTurnEnded(brawler.uuid)
         end
         debugPrint("initiating swarm action for brawler", brawler.displayName, brawler.uuid, brawlerIndex*200)
         -- per-enemy failsafe: if this enemy's turn hasn't completed in time, force-complete them
@@ -705,10 +707,10 @@ local function buildSwarmSlots()
     local slots = {}
     local currentEnemyRun = nil
     local combatEntity = Utils.getCombatEntity()
-    if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder.Groups) then
+    if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS]) then
         return slots
     end
-    for _, group in ipairs(combatEntity.TurnOrder.Groups) do
+    for _, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
         if group.IsPlayer then
             if currentEnemyRun and #currentEnemyRun > 0 then
                 table.insert(slots, {kind = "enemyRun", uuids = currentEnemyRun})
@@ -913,6 +915,8 @@ local function onCombatEnded()
     State.Session.PerPlayerSlots = nil
     State.Session.PerPlayerCursor = 0
     State.Session.SwarmCurrentRoundMode = nil
+    State.Session.SwarmTurnActive = false
+    resetChunkState()
     TurnOrder.clearAllNaturalInitiative()
     cancelTimers()
     Leaderboard.dumpToConsole()
@@ -1150,9 +1154,9 @@ end
 
 -- thank u focus
 local function onServerInterruptDecision()
-    Movement.resumeTimers()
     if Ext.System.ServerInterruptDecision and Ext.System.ServerInterruptDecision.Decisions then
         for _, _ in pairs(Ext.System.ServerInterruptDecision.Decisions) do
+            Movement.resumeTimers()
             return resumeTimers()
         end
     end

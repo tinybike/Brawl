@@ -70,7 +70,7 @@ local function halsinPortalEvent()
         if not Osi.QRY_HAV_IsRitualActive() then
             return stopListeners()
         end
-        if State.Session.TurnBasedSwarmMode then
+        if State.Settings.TurnBasedSwarmMode then
             if round > Constants.LAKESIDE_RITUAL_COUNTDOWN_TURNS then
                 return stopListeners()
             end

@@ -359,8 +359,12 @@ end)
 -- Auto-spawn fires once per combat on the first party-member EnteredCombat (NPC-on-NPC fights don't trigger).
 Encounters.AutoSpawnedCombats = Encounters.AutoSpawnedCombats or {}
 
+local function modOn()
+    return State and State.Settings and State.Settings.ModEnabled
+end
+
 Ext.Osiris.RegisterListener("EnteredCombat", 2, "after", function(entityGuid, combatGuid)
-    if not getAutoSpawnOnCombatStart() then return end
+    if not modOn() or not getAutoSpawnOnCombatStart() then return end
     if Encounters.AutoSpawnedCombats[combatGuid] then return end
     if Osi.IsPartyMember(entityGuid, 1) ~= 1 then return end
     if Encounters.SuppressNextAutoSpawn then
@@ -383,7 +387,7 @@ end)
 
 -- Per-round dice roll: at every CombatRoundStarted of the host's combat, X% chance to spawn an encounter.
 Ext.Osiris.RegisterListener("CombatRoundStarted", 2, "after", function(combatGuid, round)
-    if not getAutoSpawnPerRoundEnabled() then return end
+    if not modOn() or not getAutoSpawnPerRoundEnabled() then return end
     local chance = getAutoSpawnPerRoundChance()
     if chance <= 0 then return end
     local host = Osi.GetHostCharacter()
@@ -417,7 +421,7 @@ end
 
 local function wildernessTick()
     Ext.Timer.WaitFor(WILD_TICK_MS, wildernessTick)
-    if not getRandomEncountersInWildEnabled() then
+    if not modOn() or not getRandomEncountersInWildEnabled() then
         wildLastPos = nil
         wildDistanceAccum = 0
         return
