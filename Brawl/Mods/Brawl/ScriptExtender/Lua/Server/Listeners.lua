@@ -91,6 +91,7 @@ end
 local function onLevelGameplayStarted(level, _)
     debugPrint("LevelGameplayStarted", level)
     onStarted(level)
+    Ext.ServerNet.BroadcastMessage("BrawlMenuAutoOpen", "")
 end
 
 local function onCombatRoundStarted(combatGuid, round)

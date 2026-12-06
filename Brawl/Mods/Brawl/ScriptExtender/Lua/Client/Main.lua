@@ -1154,6 +1154,8 @@ local function onNetMessage(data)
         end)
     elseif data.Channel == "Notification" then
         showNotification(Ext.Json.Parse(data.Payload))
+    elseif data.Channel == "BrawlMenuAutoOpen" then
+        if not LeaderboardWindow then postLeaderboardToggle() end
     elseif data.Channel == "Leaderboard" then
         showLeaderboard(Ext.Json.Parse(data.Payload))
     elseif data.Channel == "UpdateLeaderboard" then
