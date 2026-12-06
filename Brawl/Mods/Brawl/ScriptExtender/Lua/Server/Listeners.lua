@@ -699,7 +699,7 @@ end
 
 local function onFlagSet(flag, speaker, dialogInstance)
     debugPrint("FlagSet", flag, speaker, dialogInstance)
-    if State.Session.TurnBasedSwarmMode then
+    if State.Settings.TurnBasedSwarmMode then
         Swarm.Listeners.onFlagSet(flag)
     else
         RT.Listeners.onFlagSet(flag)

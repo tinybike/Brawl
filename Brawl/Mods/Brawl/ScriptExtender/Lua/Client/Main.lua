@@ -709,6 +709,15 @@ function getProperty(struct, property, default)
     return default
 end
 
+-- SE 33 wants Noesis touched from Ext.UI.Defer, older SE doesn't have it
+local function withUI(fn)
+    if Ext.UI.Defer then
+        Ext.UI.Defer(fn)
+    else
+        fn()
+    end
+end
+
 -- thank u hippo
 local function getSubtitleWidgetIndex()
     for subtitleWidgetIndex = 1, 12 do
@@ -720,12 +729,14 @@ end
 
 -- thank u hippo
 local function showNotification(notification)
-    local subtitleWidgetIndex = getSubtitleWidgetIndex()
-    if subtitleWidgetIndex then
-        local dataContext = Ext.UI.GetRoot():Child(1):Child(1):Child(subtitleWidgetIndex).DataContext
-        dataContext.CurrentSubtitleDuration = (notification.duration ~= "") and tonumber(notification.duration) or 2
-        dataContext.CurrentSubtitle = notification.text
-    end
+    withUI(function ()
+        local subtitleWidgetIndex = getSubtitleWidgetIndex()
+        if subtitleWidgetIndex then
+            local dataContext = Ext.UI.GetRoot():Child(1):Child(1):Child(subtitleWidgetIndex).DataContext
+            dataContext.CurrentSubtitleDuration = (notification.duration ~= "") and tonumber(notification.duration) or 2
+            dataContext.CurrentSubtitle = notification.text
+        end
+    end)
 end
 
 local function getDisplayName(uuid)
@@ -1136,7 +1147,7 @@ local function onNetMessage(data)
         AwaitingTarget = data.Payload == "1"
     elseif data.Channel == "SelectCharacter" then
         local targetUuid = data.Payload
-        pcall(function ()
+        withUI(function () pcall(function ()
             local root = Ext.UI.GetRoot()
             if root then
                 for _, child in ipairs(root:Find("ContentRoot").Children) do
@@ -1151,7 +1162,7 @@ local function onNetMessage(data)
                     end
                 end
             end
-        end)
+        end) end)
     elseif data.Channel == "Notification" then
         showNotification(Ext.Json.Parse(data.Payload))
     elseif data.Channel == "BrawlMenuAutoOpen" then
