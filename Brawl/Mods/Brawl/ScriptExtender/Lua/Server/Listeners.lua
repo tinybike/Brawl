@@ -107,6 +107,7 @@ end
 local function onLevelGameplayStarted(level, _)
     debugPrint("LevelGameplayStarted", level)
     onStarted(level)
+    Ext.ServerNet.BroadcastMessage("BrawlMenuAutoOpen", "")
 end
 
 local function onCombatRoundStarted(combatGuid, round)
@@ -691,6 +692,13 @@ local function onFlagSet(flag, speaker, dialogInstance)
     dispatch("onFlagSet", flag)
 end
 
+local function onLeveledUp(character)
+    debugPrint("LeveledUp", character)
+    if character ~= nil and M.Osi.IsPartyMember(character, 1) == 1 then
+        Spells.buildSpellTable()
+    end
+end
+
 local function onEntityEvent(characterGuid, eventUuid)
     debugPrint("EntityEvent", characterGuid, eventUuid)
     if State.Session.ActiveMovements[eventUuid] then
@@ -773,6 +781,7 @@ local osirisEvents = {
     {"EnteredForceTurnBased", 1, onEnteredForceTurnBased},
     {"CharacterJoinedParty", 1, onCharacterJoinedParty},
     {"CharacterLeftParty", 1, onCharacterLeftParty},
+    {"LeveledUp", 1, onLeveledUp},
     {"RollResult", 6, onRollResult},
     {"DownedChanged", 2, onDownedChanged},
     {"KilledBy", 4, onKilledBy},
