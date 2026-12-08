@@ -842,29 +842,36 @@ local function directlyControlCharacterByIndex(characterIndex)
     end
 end
 
+local function selectCharacterByUuid(targetUuid)
+    withUI(function () pcall(function ()
+        local root = Ext.UI.GetRoot()
+        if root then
+            for _, child in ipairs(root:Find("ContentRoot").Children) do
+                if child.Name == "PlayerPortraits" then
+                    for _, character in ipairs(child.DataContext.CurrentPlayer.AssignedCharacters) do
+                        if character.EntityUUID == targetUuid then
+                            child.DataContext.SelectCharacter:Execute(character)
+                            return
+                        end
+                    end
+                    return
+                end
+            end
+        end
+    end) end)
+end
+
+-- the last time the player touched anything, or the server asked for a selection itself
+local LastInputAt = 0
+
 local function onNetMessage(data)
     if data.Channel == "Brawl_GainedControl" then
         DirectlyControlledCharacter = data.Payload
     elseif data.Channel == "AwaitingTarget" then
         AwaitingTarget = data.Payload == "1"
     elseif data.Channel == "SelectCharacter" then
-        local targetUuid = data.Payload
-        withUI(function () pcall(function ()
-            local root = Ext.UI.GetRoot()
-            if root then
-                for _, child in ipairs(root:Find("ContentRoot").Children) do
-                    if child.Name == "PlayerPortraits" then
-                        for _, character in ipairs(child.DataContext.CurrentPlayer.AssignedCharacters) do
-                            if character.EntityUUID == targetUuid then
-                                child.DataContext.SelectCharacter:Execute(character)
-                                return
-                            end
-                        end
-                        return
-                    end
-                end
-            end
-        end) end)
+        LastInputAt = Ext.Utils.MonotonicTime()
+        selectCharacterByUuid(data.Payload)
     elseif data.Channel == "Notification" then
         showNotification(Ext.Json.Parse(data.Payload))
     elseif data.Channel == "Leaderboard" then
@@ -923,7 +930,61 @@ local function onMCMSettingSaved(payload)
     end
 end
 
+-- In real time every party member has a live turn at once, and the game's camera latches onto whichever of
+-- your characters just got one, so it kept wandering off to companions mid-fight. Keep it on the one you control.
+local cameraGuardOn, cameraGuardTicks = true, 0
+-- the character the player picked, and when we last asked the game to put it back
+local chosenUuid, reselectedAt = nil, 0
+
+local function keepCameraOnControlled()
+    cameraGuardTicks = cameraGuardTicks + 1
+    if MCM and cameraGuardTicks % 30 == 1 then
+        cameraGuardOn = MCM.Get("mod_enabled") and not MCM.Get("turn_based_swarm_mode")
+    end
+    if not cameraGuardOn then
+        return
+    end
+    local controlled
+    for _, e in pairs(Ext.Entity.GetAllEntitiesWithComponent("ClientControl")) do
+        controlled = e
+    end
+    if not controlled or not controlled.Uuid then
+        return
+    end
+    local now = Ext.Utils.MonotonicTime()
+    local fighting = controlled.TurnBased and controlled.TurnBased.IsActiveCombatTurn
+    -- The game hands control to whoever has the highest initiative when a round turns over, and the camera
+    -- goes with it. A change nobody asked for during the fight gets put back, unless that character went down.
+    if controlled.Uuid.EntityUuid ~= chosenUuid then
+        local chosen = chosenUuid and Ext.Entity.Get(chosenUuid)
+        local chosenUp = chosen and chosen.Health and chosen.Health.Hp > 0
+        if fighting and chosenUp and now - LastInputAt > 600 then
+            if now - reselectedAt > 300 then
+                reselectedAt = now
+                selectCharacterByUuid(chosenUuid)
+            end
+            return
+        end
+        chosenUuid = controlled.Uuid.EntityUuid
+    end
+    if not fighting then
+        return
+    end
+    local camera = Ext.Entity.GetAllEntitiesWithComponent("GameCameraBehavior")[1]
+    local behavior = camera and camera.GameCameraBehavior
+    local following = behavior and behavior.Targets and behavior.Targets[1]
+    if following and following.PartyMember and following.Uuid and following.Uuid.EntityUuid ~= controlled.Uuid.EntityUuid then
+        behavior.Targets[1] = controlled
+    end
+end
+
 local function onSessionLoaded()
+    -- every frame, so the camera never gets to start moving toward the companion
+    Ext.Events.Tick:Subscribe(keepCameraOnControlled)
+    local function touched() LastInputAt = Ext.Utils.MonotonicTime() end
+    Ext.Events.KeyInput:Subscribe(touched)
+    Ext.Events.MouseButtonInput:Subscribe(touched)
+    Ext.Events.ControllerButtonInput:Subscribe(touched)
     Ext.Events.KeyInput:Subscribe(onKeyInput)
     Ext.Events.ControllerButtonInput:Subscribe(onControllerButtonInput)
     Ext.Events.ControllerAxisInput:Subscribe(onControllerAxisInput)
