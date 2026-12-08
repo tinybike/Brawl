@@ -424,6 +424,11 @@ end
 useRemainingActions = function (brawler, run, swarmActors, callback, count)
     callback = callback or noop
     if brawler and brawler.uuid then
+        if run and State.isDialogHolding() and State.Session.SwarmRun == run then
+            return Ext.Timer.WaitFor(500, function ()
+                useRemainingActions(brawler, run, swarmActors, callback, count)
+            end)
+        end
         if run then
             if State.Session.SwarmRun ~= run then
                 debugPrint(brawler.displayName, "swarm turn global timed out")
@@ -463,7 +468,7 @@ useRemainingActions = function (brawler, run, swarmActors, callback, count)
                 if requestedEndTurn(brawler.uuid) then
                     return callback(brawler.uuid, swarmActors)
                 end
-                Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
+                Ext.Timer.WaitFor(Constants.SWARM_TIME_BETWEEN_ACTIONS, function ()
                     useRemainingActions(brawler, run, swarmActors, callback, count)
                 end)
             end, function (err)
@@ -487,15 +492,15 @@ useRemainingActions = function (brawler, run, swarmActors, callback, count)
             -- Check for extra attacks after a triggering spell completes
             local spell = M.Spells.getSpellByName(spellName)
             if spell and spell.triggersExtraAttack and brawler.extraAttacksRemaining and brawler.extraAttacksRemaining > 0 then
-                return Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
+                return Ext.Timer.WaitFor(Constants.SWARM_TIME_BETWEEN_ACTIONS, function ()
                     useExtraAttacks(brawler, run, swarmActors, function ()
-                        Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
+                        Ext.Timer.WaitFor(Constants.SWARM_TIME_BETWEEN_ACTIONS, function ()
                             useRemainingActions(brawler, run, swarmActors, callback, count)
                         end)
                     end)
                 end)
             end
-            Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
+            Ext.Timer.WaitFor(Constants.SWARM_TIME_BETWEEN_ACTIONS, function ()
                 useRemainingActions(brawler, run, swarmActors, callback, count)
             end)
         end, function (err)
@@ -548,7 +553,7 @@ useExtraAttacks = function (brawler, run, swarmActors, callback)
         debugPrint(brawler.displayName, "extra attack COMPLETED", spellName)
         cancelActionSequenceFailsafeTimer(brawler.uuid)
         State.Session.ExtraAttackInProgress[brawler.uuid] = nil
-        Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
+        Ext.Timer.WaitFor(Constants.SWARM_TIME_BETWEEN_ACTIONS, function ()
             useExtraAttacks(brawler, run, swarmActors, callback)
         end)
     end, function (err)
@@ -1048,7 +1053,88 @@ local function onTurnEnded(uuid)
     end
 end
 
+-- The enemy turn only ever started from a player's TurnEnded. When the last of the party dropped, nobody's turn
+-- was going to end again and the fight froze with an enemy waiting on its turn (seen with a solo downed host).
+local function startEnemiesIfPlayersDone()
+    if not State.Session.SwarmCurrentRoundMode or State.Session.SwarmRun or not checkAllPlayersFinishedTurns() then
+        return
+    end
+    local enemyList, excludedEnemyList = getEnemyList(false)
+    for _, uuid in ipairs(enemyList) do
+        local entity = Ext.Entity.Get(uuid)
+        -- they already went this round
+        if entity and entity.TurnBased and entity.TurnBased.HadTurnInCombat then
+            return
+        end
+    end
+    debugPrint("party is all down or done, starting the enemy turn")
+    if not State.Settings.PlayersGoTogether then
+        TurnOrder.restoreNaturalInitiative()
+    end
+    unsetEnemyTurnsComplete(enemyList)
+    startSwarmTurn(enemyList, excludedEnemyList, false)
+end
+
+-- An enemy the game hands its turn to after our run already finished can just stand there holding it, and the
+-- round never ends (seen when the party was down to one character: a bonus attack on the downed host that never
+-- got past starting). If it hasn't moved in a good while, drop what it's doing and end that turn so the fight goes on.
+local stuckSince = {}
+local function swarmWatchdog()
+    Ext.Timer.WaitFor(2000, swarmWatchdog)
+    -- nobody moves while paused or in a dialog, that's not stuck
+    if not State.Settings.TurnBasedSwarmMode or State.Session.SwarmRun or State.isDialogHolding() or Pause.isPartyInFTB() then
+        stuckSince = {}
+        return
+    end
+    local now = Ext.Utils.MonotonicTime()
+    local stuck = {}
+    for uuid, _ in pairs(M.Roster.getBrawlers()) do
+        local entity = Ext.Entity.Get(uuid)
+        local tb = entity and entity.TurnBased
+        local busy = State.Session.ActionsInProgress[uuid] and next(State.Session.ActionsInProgress[uuid])
+        local pos = entity and entity.Transform and entity.Transform.Transform.Translate
+        local seen = stuckSince[uuid]
+        if seen and pos then
+            local dx, dz = pos[1] - seen.x, pos[3] - seen.z
+            if dx * dx + dz * dz > 0.25 then seen = nil end
+        end
+        if tb and tb.IsActiveCombatTurn and not busy and pos
+                and M.Osi.IsPartyMember(uuid, 1) == 0 and M.Utils.isAliveAndCanFight(uuid) and not isExcludedFromSwarmAI(uuid) then
+            stuckSince[uuid] = seen or {time = now, x = pos[1], z = pos[3]}
+            if now - stuckSince[uuid].time > 20000 then
+                stuck[#stuck + 1] = uuid
+            end
+        else
+            stuckSince[uuid] = nil
+        end
+    end
+    for _, uuid in ipairs(stuck) do
+        debugPrint("watchdog: ending a turn nobody is playing", uuid)
+        stuckSince[uuid] = nil
+        State.Session.SwarmTurnComplete[uuid] = true
+        Utils.clearOsirisQueue(uuid)
+        -- Osi.EndTurn didn't let go of it, the flags do
+        local entity = Ext.Entity.Get(uuid)
+        if entity and entity.TurnBased then
+            entity.TurnBased.RequestedEndTurn = true
+            entity.TurnBased.HadTurnInCombat = true
+            entity.TurnBased.TurnActionsCompleted = true
+            entity:Replicate("TurnBased")
+        end
+    end
+end
+Ext.Timer.WaitFor(2000, swarmWatchdog)
+
+local function onDownedChanged(uuid, isDowned)
+    if isDowned == 1 and State.Session.Players and State.Session.Players[uuid] then
+        Ext.Timer.WaitFor(1000, startEnemiesIfPlayersDone)
+    end
+end
+
 local function onDied(uuid)
+    if uuid and State.Session.Players and State.Session.Players[uuid] then
+        Ext.Timer.WaitFor(1000, startEnemiesIfPlayersDone)
+    end
     if uuid then
         if State.Session.SwarmTurnComplete[uuid] ~= nil then
             State.Session.SwarmTurnComplete[uuid] = true
@@ -1190,6 +1276,7 @@ return {
         onTurnStarted = onTurnStarted,
         onTurnEnded = onTurnEnded,
         onDied = onDied,
+        onDownedChanged = onDownedChanged,
         onResurrected = onResurrected,
         onCharacterJoinedParty = onCharacterJoinedParty,
         onTeleportedToCamp = onTeleportedToCamp,

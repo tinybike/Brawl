@@ -225,6 +225,14 @@ local function areAnyPlayersBrawling()
     return false
 end
 
+-- a dialog whose end we never hear about mustn't freeze the fight for good
+local function isDialogHolding()
+    if Session.IsInDialog and Session.DialogSince and Ext.Utils.MonotonicTime() - Session.DialogSince > 60000 then
+        Session.IsInDialog = false
+    end
+    return Session.IsInDialog
+end
+
 local function getNumEnemiesRemaining(level)
     local numEnemiesRemaining = 0
     local hostUuid = M.Osi.GetHostCharacter()
@@ -232,6 +240,8 @@ local function getNumEnemiesRemaining(level)
         if not Session.Players[brawlerUuid]
                 and not M.Utils.isCombatHelper(brawlerUuid)
                 and M.Osi.IsInCombat(brawlerUuid) == 1
+                and M.Utils.isAliveAndCanFight(brawlerUuid)
+                and Osi.IsOnStage(brawlerUuid) == 1
                 and M.Osi.IsAlly(hostUuid, brawlerUuid) == 0
                 and M.Osi.IsEnemy(hostUuid, brawlerUuid) == 1 then
             numEnemiesRemaining = numEnemiesRemaining + 1
@@ -614,6 +624,12 @@ local function setIsControllingDirectly()
                         tostring(M.Utils.getDisplayName(entityUuid) or entityUuid)))
                 end
                 Session.LastControlledUuid[userId] = entityUuid
+                -- the game hands control to the highest initiative as combat starts, often before CombatStarted
+                -- reaches us, so remember who it was out of combat too
+                if Osi.IsInCombat(entityUuid) ~= 1 then
+                    Session.ControlledBeforeCombat = Session.ControlledBeforeCombat or {}
+                    Session.ControlledBeforeCombat[userId] = entityUuid
+                end
             end
         end
     end
@@ -640,6 +656,7 @@ return {
     isPlayerControllingDirectly = isPlayerControllingDirectly,
     getPlayerByUserId = getPlayerByUserId,
     getToTCombatHelper = getToTCombatHelper,
+    isDialogHolding = isDialogHolding,
     isToTCombatHelper = isToTCombatHelper,
     disableDynamicCombatCamera = disableDynamicCombatCamera,
     isPartyInRealTime = isPartyInRealTime,

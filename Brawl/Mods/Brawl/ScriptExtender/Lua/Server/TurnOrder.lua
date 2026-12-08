@@ -543,16 +543,33 @@ local function sweepHelpers()
             keep[refresherUuid] = true
         end
     end
+    -- The helper template is an item (the Netherbrain orb), so they never showed up in a character scan and
+    -- a fight saved mid-brawl stayed in combat forever. Ours carry the unpreferred-target tag; the real orbs
+    -- in the Netherbrain fight are left alone.
+    local function stillFighting(uuid)
+        local combatGuid = Osi.CombatGetGuidFor(uuid)
+        local host = Osi.GetHostCharacter()
+        for _, row in ipairs(combatGuid and Osi.DB_Is_InCombat:Get(nil, combatGuid) or {}) do
+            local other = string.sub(row[1], -36)
+            if other ~= uuid and Osi.IsCharacter(other) == 1 and Osi.IsDead(other) == 0 and Osi.IsEnemy(host, other) == 1 then
+                return true
+            end
+        end
+        return false
+    end
     local removed = 0
-    for _, entity in ipairs(Ext.Entity.GetAllEntitiesWithComponent("ServerCharacter") or {}) do
-        local uuid = entity.Uuid and entity.Uuid.EntityUuid
-        local template = uuid and Osi.GetTemplate(uuid)
-        if template and string.sub(template, -36) == templateId and not keep[uuid] then
-            if not State.Session.CombatHelper and Osi.IsDead(uuid) == 0 and Osi.IsInCombat(uuid) == 1 then
-                State.Session.CombatHelper = uuid
-            else
-                Utils.remove(uuid)
-                removed = removed + 1
+    for _, component in ipairs({"ServerItem", "ServerCharacter"}) do
+        for _, entity in ipairs(Ext.Entity.GetAllEntitiesWithComponent(component) or {}) do
+            local ot = entity.OriginalTemplate and entity.OriginalTemplate.OriginalTemplate
+            local uuid = ot == templateId and entity.Uuid and entity.Uuid.EntityUuid
+            local level = uuid and entity.Level and entity.Level.LevelName or ""
+            if uuid and not keep[uuid] and level:sub(1, 4) ~= "END_" and Osi.IsTagged(uuid, Constants.AI_UNPREFERRED_TARGET) == 1 then
+                if not State.Session.CombatHelper and entity.IsInCombat and stillFighting(uuid) then
+                    State.Session.CombatHelper = uuid
+                else
+                    Utils.remove(uuid)
+                    removed = removed + 1
+                end
             end
         end
     end

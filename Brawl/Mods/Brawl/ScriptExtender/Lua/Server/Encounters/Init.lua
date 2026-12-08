@@ -193,16 +193,31 @@ local function makeHostileToAll(spawnedGuids)
     local spawnedSet = {}
     for _, guid in ipairs(spawnedGuids) do spawnedSet[guid] = true end
 
-    local bystanderSet = {}
+    -- one pass over the level's characters against every spawn, not a full scan per spawned enemy
+    local spots = {}
     for _, spawnedGuid in ipairs(spawnedGuids) do
-        for _, candidateUuid in ipairs(Utils.getNearby(spawnedGuid, ENGAGEMENT_RANGE_M)) do
-            if not spawnedSet[candidateUuid]
-                    and not bystanderSet[candidateUuid]
-                    and Osi.IsPartyMember(candidateUuid, 1) ~= 1
-                    and not Utils.isCombatHelper(candidateUuid)
-                    and Osi.IsDead(candidateUuid) ~= 1 then
-                bystanderSet[candidateUuid] = true
-            end
+        local e = Ext.Entity.Get(spawnedGuid)
+        if e and e.Transform then spots[#spots + 1] = e.Transform.Transform.Translate end
+    end
+    local rangeSquared = ENGAGEMENT_RANGE_M * ENGAGEMENT_RANGE_M
+    local bystanderSet = {}
+    for _, e in ipairs(Ext.Entity.GetAllEntitiesWithComponent("ServerCharacter")) do
+        local candidateUuid = e.Uuid and e.Uuid.EntityUuid
+        local pos = e.Transform and e.Transform.Transform and e.Transform.Transform.Translate
+        local near = false
+        for _, s in ipairs(pos and candidateUuid and not spawnedSet[candidateUuid] and spots or {}) do
+            local dx, dy, dz = s[1] - pos[1], s[2] - pos[2], s[3] - pos[3]
+            if dx*dx + dy*dy + dz*dz <= rangeSquared then near = true break end
+        end
+        -- allies and NPCs the story keeps out of fights (CanJoinCombat 0) stay out of it
+        if near
+                and Utils.isAliveAndCanFight(candidateUuid)
+                and Osi.IsPartyMember(candidateUuid, 1) ~= 1
+                and Osi.IsAlly(Osi.GetHostCharacter(), candidateUuid) ~= 1
+                and Osi.CanJoinCombat(candidateUuid) == 1
+                and not Utils.isCombatHelper(candidateUuid)
+                and Osi.IsDead(candidateUuid) ~= 1 then
+            bystanderSet[candidateUuid] = true
         end
     end
 
@@ -466,7 +481,8 @@ local function wildernessTick()
     while wildDistanceAccum >= WILD_METERS_PER_ROLL do
         wildDistanceAccum = wildDistanceAccum - WILD_METERS_PER_ROLL
         local chance = getRandomEncountersInWildChance()
-        if chance > 0 and isInWilderness(host) and math.random(1, 100) <= chance then
+        -- the wilderness check scans the level, so only look once the roll already hit
+        if chance > 0 and math.random(1, 100) <= chance and isInWilderness(host) then
             debugPrint(string.format("[Encounters] wilderness roll succeeded (chance=%d%%) -- spawning", chance))
             wildDistanceAccum = 0
             Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host})

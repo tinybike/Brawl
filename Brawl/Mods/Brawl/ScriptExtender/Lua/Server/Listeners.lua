@@ -62,9 +62,11 @@ local function onCombatStarted(combatGuid)
     -- up an expectation window, and re-assert immediately.  onGainedControl will keep correcting wrong-char picks during the window.
     if State.Session.LastControlledUuid and next(State.Session.LastControlledUuid) then
         local expectedByUser = {}
+        local before = State.Session.ControlledBeforeCombat or {}
         for userId, uuid in pairs(State.Session.LastControlledUuid) do
-            expectedByUser[userId] = uuid
-            RT.sendSelectCharacter(uuid, "Listeners.onCombatStarted")
+            local wanted = before[userId] and State.Session.Players[before[userId]] and before[userId] or uuid
+            expectedByUser[userId] = wanted
+            RT.sendSelectCharacter(wanted, "Listeners.onCombatStarted")
         end
         State.Session.ExpectedControlled = expectedByUser
         State.Session.ExpectedControlledExpiresAt = Ext.Utils.MonotonicTime() + 3000
@@ -112,6 +114,8 @@ end
 local function onCombatRoundStarted(combatGuid, round)
     debugPrint("CombatRoundStarted", combatGuid, round)
     Roster.addCombatParticipantsToBrawlers()
+    -- enemies that leave by script (fled, despawned) never fire Died, so look every round too
+    Roster.checkForEndOfBrawl(M.Osi.GetRegion(M.Osi.GetHostCharacter()))
     State.Session.ReactionInterruptCount = {}
     State.Session.ReactionInterruptLoopDetected = {}
     debugPrint(string.format("CombatRoundStarted round=%d", round or -1))
@@ -308,6 +312,7 @@ local function dumpClientControlSnapshot(label)
 end
 
 local function onClientControlCreated(entity)
+    if not Constants.DEBUG_LOGGING then return end
     local t = Ext.Utils.MonotonicTime()
     local euuid = entity and entity.Uuid and entity.Uuid.EntityUuid or "?"
     local userId = entity and entity.UserReservedFor and entity.UserReservedFor.UserID or "?"
@@ -317,6 +322,7 @@ local function onClientControlCreated(entity)
 end
 
 local function onClientControlDestroyed(entity)
+    if not Constants.DEBUG_LOGGING then return end
     local t = Ext.Utils.MonotonicTime()
     local euuid = entity and entity.Uuid and entity.Uuid.EntityUuid or "?"
     debugPrint(string.format("[ClientControl] [%dms] DESTROY entity=%s",
@@ -391,7 +397,16 @@ local function onDownedChanged(character, isDowned)
     local player = State.Session.Players[uuid]
     if player then
         -- the game won't put a downed character in turn based mode, so pausing just them did nothing. Pause everyone
-        if isDowned == 1 and State.Settings.AutoPauseOnDowned and player.isControllingDirectly and not Pause.isPartyInFTB() then
+        -- with nobody left standing the pause had no one to put in turn based mode, so the game sat paused
+        -- for good instead of reaching game over
+        local someoneUp = false
+        for other in pairs(State.Session.Players or {}) do
+            if other ~= uuid and M.Osi.IsDead(other) == 0 and not M.Utils.isDowned(other) then
+                someoneUp = true
+                break
+            end
+        end
+        if isDowned == 1 and someoneUp and State.Settings.AutoPauseOnDowned and player.isControllingDirectly and not Pause.isPartyInFTB() then
             local brawler = M.Roster.getBrawlerByUuid(uuid)
             if brawler and not brawler.isPaused then
                 Pause.allEnterFTB()
@@ -401,6 +416,7 @@ local function onDownedChanged(character, isDowned)
             player.isBeingHelped = false
         end
     end
+    dispatch("onDownedChanged", uuid, isDowned)
 end
 
 -- thank u laughingleader
@@ -651,15 +667,33 @@ local function onCastSpellFailed(casterGuid, spellName, spellType, spellElement,
     debugPrint(M.Utils.getDisplayName(M.Osi.GetUUID(casterGuid)), "CastSpellFailed", casterGuid, spellName, spellType, spellElement, storyActionID)
 end
 
--- IsInDialog gets set here too so swarm mode has it (wilderness encounters check it)
-local function onDialogStarted(...)
+-- One flag let any dialog ending (a combat bark, the inner one of two) restart the fight under a cutscene
+-- that was still going, so it's a set of open dialogs now. Ambient barks don't stop anything.
+local openDialogs = {}
+
+local function onDialogStarted(dialog, instanceId)
+    if tostring(dialog):find("_AD_", 1, true) then
+        return
+    end
+    local first = next(openDialogs) == nil
+    openDialogs[instanceId or dialog] = true
     State.Session.IsInDialog = true
-    dispatch("onDialogStarted")
+    State.Session.DialogSince = Ext.Utils.MonotonicTime()
+    if first then
+        dispatch("onDialogStarted")
+    end
 end
 
-local function onDialogEnded(...)
-    State.Session.IsInDialog = false
-    dispatch("onDialogEnded")
+local function onDialogEnded(dialog, instanceId)
+    local key = instanceId or dialog
+    if not openDialogs[key] then
+        return
+    end
+    openDialogs[key] = nil
+    if next(openDialogs) == nil then
+        State.Session.IsInDialog = false
+        dispatch("onDialogEnded")
+    end
 end
 
 -- NB: get rid of this??

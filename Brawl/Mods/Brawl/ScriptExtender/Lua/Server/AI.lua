@@ -189,7 +189,9 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     end
     -- We have a target and the target is alive
     local brawlers = M.Roster.getBrawlers()
-    if brawlers[brawler.targetUuid] and M.Utils.isAliveAndCanFight(brawler.targetUuid) and M.Utils.isVisible(brawler.uuid, brawler.targetUuid) then
+    -- someone you talked down is still the remembered target, and every hit restarted the "you attacked" scene
+    if brawlers[brawler.targetUuid] and M.Utils.isAliveAndCanFight(brawler.targetUuid) and M.Utils.isVisible(brawler.uuid, brawler.targetUuid)
+            and M.Utils.isHostileTarget(brawler.uuid, brawler.targetUuid) then
         local target = brawlers[brawler.targetUuid]
         if not State.Settings.TurnBasedSwarmMode or M.Movement.findPathToTargetUuid(brawler.uuid, brawler.targetUuid) then
             if brawler.lockedOnTarget and M.Utils.isValidHostileTarget(brawler.uuid, brawler.targetUuid) then

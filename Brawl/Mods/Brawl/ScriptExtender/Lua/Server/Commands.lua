@@ -1055,7 +1055,12 @@ return {
         ExitFTB = function (_) Pause.allExitFTB() end,
         -- the client decides by its selected character, which isn't paused if it's downed. Unpause in that case
         EnterFTB = function (_)
-            if Pause.isPartyInFTB() and next(M.Roster.getBrawlers()) then
+            -- paused with nobody of ours in turn based (everyone downed) still has to unpause
+            local paused = Pause.isPartyInFTB()
+            for _, brawler in pairs(M.Roster.getBrawlers()) do
+                paused = paused or brawler.isPaused == true
+            end
+            if paused and next(M.Roster.getBrawlers()) then
                 return Pause.allExitFTB()
             end
             Pause.allEnterFTB()

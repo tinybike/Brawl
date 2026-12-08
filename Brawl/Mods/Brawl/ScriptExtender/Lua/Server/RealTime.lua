@@ -62,6 +62,10 @@ local function isCompanion(uuid)
 end
 
 local function pulseAction(brawler)
+    -- control changes and FTB exits restart pulses, a cutscene can still be playing
+    if State.isDialogHolding() then
+        return
+    end
     if brawler and brawler.uuid then
         if not State.Settings.CompanionAIEnabled and isCompanion(brawler.uuid) then
             return stopPulseAction(brawler)
@@ -102,8 +106,10 @@ local function startPulseAction(brawler, initialDelay)
     end
     if State.Session.PulseActionTimers[brawler.uuid] == nil then
         debugPrint("Starting pulse action", brawler.displayName, brawler.uuid, brawler.actionInterval)
-        State.Session.PulseActionTimers[brawler.uuid] = Ext.Timer.WaitFor(initialDelay or 0, function ()
-            pulseAction(brawler)
+        local uuid = brawler.uuid
+        State.Session.PulseActionTimers[uuid] = Ext.Timer.WaitFor(initialDelay or 0, function ()
+            -- rejoining combat swaps in a fresh brawler table, the timer outlives the old one
+            pulseAction(M.Roster.getBrawlerByUuid(uuid) or brawler)
         end, brawler.actionInterval)
     end
 end
@@ -574,7 +580,6 @@ end
 
 local function onDialogStarted()
     debugPrint("DialogStarted")
-    State.Session.IsInDialog = true
     pauseCombatRoundTimers()
     for uuid, brawler in pairs(M.Roster.getBrawlers()) do
         stopPulseAction(brawler)
@@ -584,7 +589,6 @@ end
 
 local function onDialogEnded()
     debugPrint("DialogEnded")
-    State.Session.IsInDialog = false
     resumeCombatRoundTimers()
     for uuid, brawler in pairs(M.Roster.getBrawlers()) do
         if not State.isPlayerControllingDirectly(uuid) then

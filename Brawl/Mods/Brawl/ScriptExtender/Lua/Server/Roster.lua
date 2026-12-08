@@ -59,7 +59,10 @@ local function addBrawler(entityUuid, replaceExistingBrawler)
             end
             debugPrint(displayName, "Adding Brawler", entityUuid, brawler.actionInterval)
             State.refreshHitpoints(entityUuid)
-            Osi.SetCanJoinCombat(entityUuid, 1)
+            -- only ours: story scripts take NPCs out of fights with CanJoinCombat 0 (prisoners, townsfolk)
+            if M.Osi.IsPartyMember(entityUuid, 1) == 1 then
+                Osi.SetCanJoinCombat(entityUuid, 1)
+            end
             if State.Settings.TurnBasedSwarmMode then
                 State.Session.Brawlers[level][entityUuid] = brawler
                 if M.Osi.IsPartyMember(entityUuid, 1) ~= 1 then
@@ -141,7 +144,9 @@ local function removeBrawler(level, entityUuid)
             RT.Timers.stopPulseAction(brawlersInLevel[entityUuid])
             brawlersInLevel[entityUuid] = nil
         end
-        Osi.SetCanJoinCombat(entityUuid, 1)
+        if M.Osi.IsPartyMember(entityUuid, 1) == 1 then
+            Osi.SetCanJoinCombat(entityUuid, 1)
+        end
         Osi.RequestSetSwarmGroup(entityUuid, "")
         Commands.clearMarksOn(entityUuid)
         if M.Osi.IsPartyMember(entityUuid, 1) == 0 then
@@ -195,8 +200,21 @@ local function endBrawl(level)
                 combatGuids[combatGuid] = true
             end
         end
+        -- Ending a combat out from under the story skips its own ending (Ketheric, Lair), and enemies that
+        -- hadn't joined the brawler list yet went back to neutral. Only end ones with nobody hostile left.
+        local host = M.Osi.GetHostCharacter()
         for combatGuid in pairs(combatGuids) do
-            Osi.EndCombat(combatGuid)
+            local hostileLeft = false
+            for _, row in ipairs(Osi.DB_Is_InCombat:Get(nil, combatGuid) or {}) do
+                local other = string.sub(row[1], -36)
+                if Osi.IsCharacter(other) == 1 and Osi.IsDead(other) == 0 and Osi.IsEnemy(host, other) == 1 and not M.Utils.isCombatHelper(other) then
+                    hostileLeft = true
+                    break
+                end
+            end
+            if not hostileLeft and not Utils.getNarrativeCombatLabel(combatGuid) then
+                Osi.EndCombat(combatGuid)
+            end
         end
         debugDump(brawlersInLevel)
     end
@@ -295,6 +313,9 @@ local function disableLockedOnTarget(uuid)
 end
 
 local function checkForEndOfBrawl(level)
+    if not level or not State.Session.Brawlers[level] or not next(State.Session.Brawlers[level]) then
+        return
+    end
     local numEnemiesRemaining = M.State.getNumEnemiesRemaining(level)
     debugPrint("Number of enemies remaining:", numEnemiesRemaining)
     if numEnemiesRemaining == 0 then
@@ -312,7 +333,10 @@ local function handleDeath(level, entityUuid)
             Osi.LieOnGround(entityUuid)
         end)
         removeBrawler(level, entityUuid)
-        checkForEndOfBrawl(level)
+        -- the rest of the group may not have joined the brawler list yet when the first one drops
+        Ext.Timer.WaitFor(1000, function ()
+            checkForEndOfBrawl(level)
+        end)
     end
 end
 
