@@ -178,15 +178,20 @@ local function resumeActionResourcesRefillTimers(brawler)
     end
 end
 
-local function isSpellPrepared(uuid, spellName)
+-- built once a tick (memoized), checking every spell against the whole list got slow on big spellbooks
+local function getPreparedSet(uuid)
+    local set = {}
     local entity = Ext.Entity.Get(uuid)
     if entity and entity.SpellBookPrepares and entity.SpellBookPrepares.PreparedSpells then
         for _, preparedSpell in ipairs(entity.SpellBookPrepares.PreparedSpells) do
-            if preparedSpell.OriginatorPrototype == spellName then
-                return true
-            end
+            set[preparedSpell.OriginatorPrototype] = true
         end
     end
+    return set
+end
+
+local function isSpellPrepared(uuid, spellName)
+    return M.Resources.getPreparedSet(uuid)[spellName]
 end
 
 local function isSpellOnCooldown(uuid, spellName)
@@ -353,6 +358,7 @@ return {
     actionResourcesCallback = actionResourcesCallback,
     pauseActionResourcesRefillTimers = pauseActionResourcesRefillTimers,
     resumeActionResourcesRefillTimers = resumeActionResourcesRefillTimers,
+    getPreparedSet = getPreparedSet,
     isSpellPrepared = isSpellPrepared,
     isSpellOnCooldown = isSpellOnCooldown,
     hasEnoughToCastSpell = hasEnoughToCastSpell,

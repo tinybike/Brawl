@@ -134,6 +134,7 @@ local Memoizable = {
         "getActionResourceAmount",
         "getActionResourceInfo",
         "getActionResourceName",
+        "getPreparedSet",
         "isSpellPrepared",
     },
     Movement = {
@@ -143,7 +144,6 @@ local Memoizable = {
         "getMovementDistanceMaxAmount",
         "getMovementSpeed",
         "findPathToTargetUuid",
-        "findPathToPosition",
         "calculateEnRouteCoords",
         "calculateJumpDistance",
     },

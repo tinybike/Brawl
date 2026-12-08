@@ -102,11 +102,22 @@ local function dumpEntityToFile(entityUuid)
     Ext.IO.SaveFile(entityUuid .. ".json", Ext.DumpExport(Ext.Entity.Get(entityUuid):GetAllComponents()))
 end
 
+-- asked for constantly (every debug line builds one even with logging off), names barely ever change
+local nameCache = {}
+
 local function getDisplayName(entityUuid)
-    local displayName = M.Osi.GetDisplayName(entityUuid)
-    if displayName ~= nil then
-        return M.Osi.ResolveTranslatedString(displayName)
+    if entityUuid == nil then
+        return nil
     end
+    local now = Ext.Utils.MonotonicTime()
+    local cached = nameCache[entityUuid]
+    if cached and now - cached.time < 10000 then
+        return cached.name
+    end
+    local displayName = M.Osi.GetDisplayName(entityUuid)
+    local name = displayName ~= nil and M.Osi.ResolveTranslatedString(displayName) or nil
+    nameCache[entityUuid] = {time = now, name = name}
+    return name
 end
 
 local function isAliveAndCanFight(entityUuid)
@@ -222,11 +233,11 @@ local function split(inputstr, sep)
 end
 
 local function isZoneSpell(spellName)
-    return M.Utils.split(spellName, "_")[1] == "Zone"
+    return (spellName .. "_"):sub(1, 5) == "Zone_"
 end
 
 local function isProjectileSpell(spellName)
-    return M.Utils.split(spellName, "_")[1] == "Projectile"
+    return (spellName .. "_"):sub(1, 11) == "Projectile_"
 end
 
 local function convertSpellRangeToNumber(range, uuid)
@@ -249,20 +260,28 @@ local function getPersistentModVars(label)
     return modVars
 end
 
+local spellRanges = {}
+
 local function getSpellRange(spellName)
     if not spellName then
         return "MeleeMainWeaponRange"
     end
-    local spell = Ext.Stats.Get(spellName)
-    if M.Utils.isZoneSpell(spellName) then
-        return spell.Range
-    elseif spell.TargetRadius ~= "" then
-        return spell.TargetRadius
-    elseif spell.AreaRadius ~= "" then
-        return spell.AreaRadius
-    else
-        return "MeleeMainWeaponRange"
+    if spellRanges[spellName] then
+        return spellRanges[spellName]
     end
+    local spell = Ext.Stats.Get(spellName)
+    local range
+    if M.Utils.isZoneSpell(spellName) then
+        range = spell.Range
+    elseif spell.TargetRadius ~= "" then
+        range = spell.TargetRadius
+    elseif spell.AreaRadius ~= "" then
+        range = spell.AreaRadius
+    else
+        range = "MeleeMainWeaponRange"
+    end
+    spellRanges[spellName] = range
+    return range
 end
 
 local function isVisible(uuid, targetUuid)

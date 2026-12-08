@@ -431,6 +431,8 @@ Constants.TOT_ENEMY_TIERS = {"low", "mid", "high", "ultra", "epic", "legendary",
 Constants.EXCLUDED_ENEMY_TIMEOUT = 5000
 Constants.MAGIC_MISSILE_PATHFIND_UUID = "7bff57fa-fd21-4ab3-9384-83fb14237690"
 Constants.TIME_BETWEEN_ACTIONS = 750
+-- swarm waits this after an action has already finished, so it's only dead time between enemies acting
+Constants.SWARM_TIME_BETWEEN_ACTIONS = 350
 Constants.ACTION_MAX_TIME = 6000
 Constants.MOVEMENT_MAX_TIME = 8000
 Constants.COMPANION_FORMATION_RADIUS = 2.0  -- meters; semicircle radius for the rear-guard arc behind the active char on attack-move / Move Party

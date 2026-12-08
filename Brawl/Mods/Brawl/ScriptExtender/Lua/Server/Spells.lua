@@ -691,10 +691,12 @@ local function getAuras(entityUuid)
             local preparedSpells = entity.SpellBookPrepares.PreparedSpells
             for _, preparedSpell in ipairs(preparedSpells) do
                 local spellName = preparedSpell.OriginatorPrototype
-                local stats = Ext.Stats.Get(spellName)
-                local spell = M.Spells.getSpellByName(spellName)
-                if spell and Utils.startsWith(spellName, "Shout_AuraOf_") and stats.UseCosts == "" and spell.applyStatus and spell.applyStatus ~= "AI_HELPER_BUFF" then
-                    table.insert(auras, spellName)
+                if Utils.startsWith(spellName, "Shout_AuraOf_") then
+                    local stats = Ext.Stats.Get(spellName)
+                    local spell = M.Spells.getSpellByName(spellName)
+                    if spell and stats.UseCosts == "" and spell.applyStatus and spell.applyStatus ~= "AI_HELPER_BUFF" then
+                        table.insert(auras, spellName)
+                    end
                 end
             end
         end

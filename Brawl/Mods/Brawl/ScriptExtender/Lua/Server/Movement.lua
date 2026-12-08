@@ -74,23 +74,38 @@ local function getRemainingMovement(entity)
     end
 end
 
+-- A path solve blocks the server and swarm enemies ask for one per target on every action. Right next to
+-- the target there's nothing to solve, and nobody moves far in a few seconds, so answers are reused.
+local PATH_CACHE_MS = 3000
+local pathCache, pathCacheSize = {}, 0
+
 local function findPathToTargetUuid(uuid, targetUuid)
+    local distance = M.Osi.GetDistanceTo(uuid, targetUuid)
+    if distance and distance <= 1.5 then
+        return true
+    end
+    local key = uuid .. targetUuid
+    local now = Ext.Utils.MonotonicTime()
+    local cached = pathCache[key]
+    if cached and now - cached.time < PATH_CACHE_MS then
+        return cached.found
+    end
+    if pathCacheSize > 2000 then
+        pathCache, pathCacheSize = {}, 0
+    end
     local x, y, z = M.Osi.GetPosition(targetUuid)
     local validX, validY, validZ = M.Osi.FindValidPosition(x, y, z, 3.0, uuid, 1)
-    if validX == nil or validY == nil or validZ == nil then
-        return false
+    local goalFound = false
+    if validX ~= nil and validY ~= nil and validZ ~= nil then
+        local path = Ext.Level.BeginPathfindingImmediate(Ext.Entity.Get(uuid), {validX, validY, validZ})
+        path.CanUseLadders = true
+        goalFound = Ext.Level.FindPath(path)
+        Ext.Level.ReleasePath(path)
     end
-    local validPosition = {validX, validY, validZ}
-    local path = Ext.Level.BeginPathfindingImmediate(Ext.Entity.Get(uuid), validPosition)
-    path.CanUseLadders = true
-    -- path.CanUseCombatPortals = true
-    -- path.CanUsePortals = true
-    -- path.Climbing = true
-    local goalFound = Ext.Level.FindPath(path)
-    -- _D(path)
-    Ext.Level.ReleasePath(path)
-    debugPrint("Got valid path to target", M.Utils.getDisplayName(uuid), M.Utils.getDisplayName(targetUuid), validX, validY, validZ, goalFound)
-    -- return true
+    if cached == nil then
+        pathCacheSize = pathCacheSize + 1
+    end
+    pathCache[key] = {time = now, found = goalFound}
     return goalFound
 end
 
