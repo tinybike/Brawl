@@ -903,6 +903,8 @@ local function startSession()
 end
 
 local function onSessionLoaded()
+    -- listeners and timers can fire while the save is still loading, before onStarted
+    M.memoizeAll()
     Ext.Events.GameStateChanged:Subscribe(onGameStateChanged)
     if MCM then
         Ext.ModEvents.BG3MCM["MCM_Setting_Saved"]:Subscribe(onMCMSettingSaved)
