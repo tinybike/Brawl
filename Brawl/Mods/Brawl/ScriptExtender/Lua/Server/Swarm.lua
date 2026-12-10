@@ -1081,8 +1081,8 @@ end
 local stuckSince = {}
 local function swarmWatchdog()
     Ext.Timer.WaitFor(2000, swarmWatchdog)
-    -- nobody moves while paused or in a dialog, that's not stuck
-    if not State.Settings.TurnBasedSwarmMode or State.Session.SwarmRun or State.isDialogHolding() or Pause.isPartyInFTB() then
+    -- nobody moves while paused or in a dialog, that's not stuck. M.Roster only exists once a level has started
+    if not M.Roster or not State.Settings.TurnBasedSwarmMode or State.Session.SwarmRun or State.isDialogHolding() or Pause.isPartyInFTB() then
         stuckSince = {}
         return
     end
