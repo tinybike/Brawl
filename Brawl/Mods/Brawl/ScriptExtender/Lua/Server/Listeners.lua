@@ -721,7 +721,6 @@ local function onLevelUnloading(level)
 end
 
 local function onFlagSet(flag, speaker, dialogInstance)
-    debugPrint("FlagSet", flag, speaker, dialogInstance)
     dispatch("onFlagSet", flag)
 end
 
@@ -905,6 +904,9 @@ end
 local function onSessionLoaded()
     -- listeners and timers can fire while the save is still loading, before onStarted
     M.memoizeAll()
+    if Constants.DEBUG_LOGGING then
+        Utils.startDebugLog()
+    end
     Ext.Events.GameStateChanged:Subscribe(onGameStateChanged)
     if MCM then
         Ext.ModEvents.BG3MCM["MCM_Setting_Saved"]:Subscribe(onMCMSettingSaved)

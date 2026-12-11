@@ -4,12 +4,89 @@ local function getBasename(path)
     return name:match("(.+)%..+$") or name
 end
 
+-- debug log file: last LOG_MAX lines, rewritten often so it's still there after a crash to desktop
+local LOG_FILE = "Brawl/debug.log"
+local LOG_MAX = 3000
+local logLines = {}
+local logTimer
+
+local function flushLog()
+    if logTimer then
+        Ext.Timer.Cancel(logTimer)
+        logTimer = nil
+    end
+    Ext.IO.SaveFile(LOG_FILE, table.concat(logLines, "\n") .. "\n")
+end
+
+local function fileLog(...)
+    local parts = {}
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if type(v) == "table" or type(v) == "userdata" then
+            local ok, s = pcall(Ext.DumpExport, v)
+            v = ok and s or tostring(v)
+        end
+        parts[#parts + 1] = tostring(v)
+    end
+    logLines[#logLines + 1] = string.format("%.3f %s", Ext.Utils.MonotonicTime()/1000, table.concat(parts, " "))
+    if #logLines > LOG_MAX then
+        table.remove(logLines, 1)
+    end
+    if not logTimer then
+        logTimer = Ext.Timer.WaitFor(1000, function ()
+            logTimer = nil
+            flushLog()
+        end)
+    end
+end
+
 local function debugDisplay(fn, src, ...)
     if not Constants.DEBUG_LOGGING then
         return
     elseif Constants.DEBUG_LOGGING == true or (src and Constants.DEBUG_LOGGING[getBasename(src)]) then
         fn(...)
+        fileLog(getBasename(src or "?"), ...)
     end
+end
+
+local function startDebugLog()
+    logLines = {}
+    local mods = {}
+    for _, uuid in ipairs(Ext.Mod.GetLoadOrder()) do
+        local mod = Ext.Mod.GetMod(uuid)
+        if mod then
+            mods[#mods + 1] = mod.Info.Name .. " " .. table.concat(mod.Info.ModVersion, ".")
+        end
+    end
+    fileLog("Brawl", table.concat(Ext.Mod.GetMod(ModuleUUID).Info.ModVersion, "."), "SE", Ext.Utils.Version(), "swarm", tostring(State and State.Settings.TurnBasedSwarmMode))
+    fileLog("load order:", table.concat(mods, " | "))
+    flushLog()
+end
+
+-- the game's turn order is a list of groups plus a list of indexes into it, log both whenever we touch it
+local function logTurnOrder(tag, combatEntity)
+    if not Constants.DEBUG_LOGGING then return end
+    local turnOrder = combatEntity and combatEntity.TurnOrder
+    if not turnOrder then
+        fileLog("[TurnOrder]", tag, "no combat entity")
+        return
+    end
+    local indexField = Constants.TURN_GROUPS == "CurrentGroups" and "CurrentTurnOrder" or "TurnOrderIndices"
+    local indexes = {}
+    for _, idx in ipairs(turnOrder[indexField]) do
+        indexes[#indexes + 1] = tostring(idx)
+    end
+    local groups = {}
+    for i, group in ipairs(turnOrder[Constants.TURN_GROUPS]) do
+        local names = {}
+        for _, member in ipairs(group.Members) do
+            local uuid = member.Entity and member.Entity.Uuid and member.Entity.Uuid.EntityUuid
+            names[#names + 1] = uuid and (Utils.getDisplayName(uuid) or uuid) or "nil"
+        end
+        groups[#groups + 1] = string.format("%d:%s[%s]", i - 1, tostring(group.Initiative), table.concat(names, ","))
+    end
+    fileLog("[TurnOrder]", tag, "round", turnOrder.Round, "groups", #turnOrder[Constants.TURN_GROUPS], "indexes", table.concat(indexes, ","), table.concat(groups, " "))
+    flushLog()
 end
 
 local function debugPrint(...)
@@ -868,6 +945,9 @@ local function noop() end
 
 return {
     debugPrint = debugPrint,
+    fileLog = fileLog,
+    startDebugLog = startDebugLog,
+    logTurnOrder = logTurnOrder,
     debugDump = debugDump,
     dumpAllEntityKeys = dumpAllEntityKeys,
     dumpInventory = dumpInventory,

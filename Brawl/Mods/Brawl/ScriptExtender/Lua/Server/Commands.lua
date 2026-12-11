@@ -1102,6 +1102,12 @@ return {
         players_go_together = function (v) State.Settings.PlayersGoTogether = v end,
         swarm_turn_timeout = function (v) State.Settings.SwarmTurnTimeout = v end,
         swarm_chunk_size = function (v) State.Settings.SwarmChunkSize = v end,
+        debug_logging = function (v)
+            Constants.DEBUG_LOGGING = v
+            if v then
+                Utils.startDebugLog()
+            end
+        end,
         autotrigger_swarm_mode_companion_ai = function (v) State.Settings.AutotriggerSwarmModeCompanionAI = v end,
         exclude_enemy_tiers = onMCMExcludeEnemyTiers,
     },

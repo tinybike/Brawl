@@ -1178,7 +1178,6 @@ local function onTeleportedToCamp(uuid)
 end
 
 local function onFlagSet(flag)
-    debugPrint("FlagSet", flag)
     if flag == "HAV_LiftingTheCurse_State_HalsinInShadowfell_480305fb-7b0b-4267-aab6-0090ddc12322" then
         Quests.halsinPortalEvent()
     end

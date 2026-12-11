@@ -222,6 +222,18 @@
                             "Handles": {"DescriptionHandle": "h3f63d446g7bdbg4319gb303g5d46c7e1931b", "NameHandle": "hf76b56ddga5e1g4be3gb8ecg609570a29828"}
                         }
                     ]
+                }, {
+                    "SectionId": "troubleshooting",
+                    "SectionName": "Troubleshooting",
+                    "Settings": [
+                        {
+                            "Id": "debug_logging",
+                            "Name": "Debug Logging",
+                            "Type": "checkbox",
+                            "Default": false,
+                            "Description": "Writes what Brawl is doing, including every change it makes to the turn order, to Brawl/debug.log in the Script Extender folder (AppData/Local/Larian Studios/Baldur's Gate 3/Script Extender). The file is saved every second, so it's still there after a crash. Turn it on when you're chasing a bug and post the file with your report, leave it off otherwise."
+                        }
+                    ]
                 }
             ]
         }, {

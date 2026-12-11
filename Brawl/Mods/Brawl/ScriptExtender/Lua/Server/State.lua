@@ -52,6 +52,9 @@ if MCM then
     Settings.SwarmChunkSize = MCM.Get("swarm_chunk_size")
     Settings.AutotriggerSwarmModeCompanionAI = MCM.Get("autotrigger_swarm_mode_companion_ai")
     Settings.ExcludeEnemyTiers = MCM.Get("exclude_enemy_tiers")
+    if MCM.Get("debug_logging") then
+        Constants.DEBUG_LOGGING = true
+    end
 end
 
 -- Session state
