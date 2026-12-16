@@ -723,10 +723,32 @@ local function getNarrativeCombatLabel(combatGuid)
     end
 end
 
+-- the party's combat, not just the first one in the world: a background NPC fight would get our turn order edits.
+-- party members drop out of combat while paused, so fall back to the helper's fight, then any brawler's
 local function getCombatEntity()
-    local serverEnterRequestEntities = Ext.Entity.GetAllEntitiesWithComponent("ServerEnterRequest")
-    if serverEnterRequestEntities and serverEnterRequestEntities[1] then
-        return serverEnterRequestEntities[1]
+    local host = M.Osi.GetHostCharacter()
+    local combatGuid = host and M.Osi.CombatGetGuidFor(host)
+    if not combatGuid then
+        for uuid in pairs(State.Session.Players or {}) do
+            combatGuid = M.Osi.CombatGetGuidFor(uuid)
+            if combatGuid then break end
+        end
+    end
+    if not combatGuid and State.Session.CombatHelper then
+        combatGuid = M.Osi.CombatGetGuidFor(State.Session.CombatHelper)
+    end
+    if not combatGuid and M.Roster then
+        for uuid in pairs(M.Roster.getBrawlers()) do
+            combatGuid = M.Osi.CombatGetGuidFor(uuid)
+            if combatGuid then break end
+        end
+    end
+    if combatGuid then
+        for _, entity in ipairs(Ext.Entity.GetAllEntitiesWithComponent("ServerEnterRequest") or {}) do
+            if entity.CombatState and entity.CombatState.MyGuid == combatGuid then
+                return entity
+            end
+        end
     end
 end
 
