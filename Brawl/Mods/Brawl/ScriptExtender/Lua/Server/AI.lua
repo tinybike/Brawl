@@ -1,9 +1,58 @@
 local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 
+-- a melee brawler in a doorway kept swinging at an ogre it could never reach. after a few misses like
+-- these it leaves that target alone for a while and picks someone else
+local MAX_TARGET_STRIKES = 3
+local AVOID_TARGET_MS = 20000
+local STRIKE_ERRORS = {
+    InvalidTarget = true,
+    ["still out of range"] = true,
+    ["path not found"] = true,
+    ["no valid points"] = true,
+    ["target too far"] = true,
+}
+local NO_HEAL_ERRORS = {
+    ["no friendly actions available"] = true,
+    ["no direct heals found (self)"] = true,
+    ["no direct heals found (other)"] = true,
+}
+
+local function noteBadTarget(brawler, targetUuid, err)
+    local now = Ext.Utils.MonotonicTime()
+    brawler.badTargets = brawler.badTargets or {}
+    local bad = brawler.badTargets[targetUuid]
+    if not bad or now - bad.time > AVOID_TARGET_MS then
+        bad = {strikes = 0}
+        brawler.badTargets[targetUuid] = bad
+    end
+    bad.strikes = bad.strikes + 1
+    bad.time = now
+    debugPrint(brawler.displayName, "strike on target", M.Utils.getDisplayName(targetUuid), err, bad.strikes)
+    if (bad.strikes >= MAX_TARGET_STRIKES or err == "target too far") and not brawler.lockedOnTarget then
+        bad.avoidUntil = now + AVOID_TARGET_MS
+        if brawler.targetUuid == targetUuid then
+            brawler.targetUuid = nil
+        end
+    end
+end
+
+local function isAvoided(brawler, targetUuid)
+    local bad = brawler.badTargets and brawler.badTargets[targetUuid]
+    return bad ~= nil and bad.avoidUntil ~= nil and bad.avoidUntil > Ext.Utils.MonotonicTime()
+end
+
 local function actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     if not brawler or not target then
         return onFailed("brawler/target not found")
+    end
+    local targetUuid = target.uuid
+    local function failed(err)
+        local reason = tostring(err)
+        if STRIKE_ERRORS[reason] then
+            noteBadTarget(brawler, targetUuid, reason)
+        end
+        onFailed(err)
     end
     local distanceToTarget = M.Osi.GetDistanceTo(brawler.uuid, target.uuid)
     local entity = Ext.Entity.Get(brawler.uuid)
@@ -22,6 +71,17 @@ local function actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted,
     end
     local actionToTake = Pick.decideActionOnTarget(brawler, target.uuid, preparedSpells, distanceToTarget, {"Control", "Damage"}, damageAmountNeeded, bonusActionOnly, companion)
     debugPrint(brawler.displayName, "Action to take on hostile target", actionToTake, brawler.uuid, target.uuid, target.displayName, brawler.archetype, bonusActionOnly)
+    -- nothing in the spellbook fits (no resources, target immune to all of it), a weapon attack still beats standing there.
+    -- not on defense, that could walk a companion out of the perimeter
+    if not actionToTake and not bonusActionOnly and not (companion and State.Settings.CompanionTactics == "Defense") then
+        local hasRanged = M.Utils.getEquippedRangedWeapon(brawler.uuid) ~= nil
+        if hasRanged and distanceToTarget > M.Utils.getMeleeWeaponRange(brawler.uuid) then
+            actionToTake = "Projectile_MainHandAttack"
+        else
+            actionToTake = "Target_MainHandAttack"
+        end
+        debugPrint(brawler.displayName, "no spell picked, falling back to", actionToTake)
+    end
     if not actionToTake then
         debugPrint("***No hostile actions available for", brawler.uuid, brawler.displayName, bonusActionOnly)
         return onFailed("no hostile actions found")
@@ -39,12 +99,15 @@ local function actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted,
     brawler.targetUuid = target.uuid -- or in onSubmitted?
     Movement.moveIntoPositionForSpell(brawler.uuid, target.uuid, actionToTake, bonusActionOnly, function ()
         debugPrint(brawler.displayName, "movement completed (hostile)", target.displayName, actionToTake)
-        local targetUuid = M.Spells.isShout(actionToTake) and brawler.uuid or target.uuid
-        Actions.useSpellOnTarget(brawler.uuid, targetUuid, actionToTake, false, onSubmitted, function ()
+        local castTargetUuid = M.Spells.isShout(actionToTake) and brawler.uuid or target.uuid
+        Actions.useSpellOnTarget(brawler.uuid, castTargetUuid, actionToTake, false, onSubmitted, function ()
             debugPrint(brawler.displayName, "complete (hostile)", bonusActionOnly)
+            if brawler.badTargets then
+                brawler.badTargets[targetUuid] = nil
+            end
             onCompleted(actionToTake)
-        end, onFailed)
-    end, onFailed)
+        end, failed)
+    end, failed)
 end
 
 local function actOnFriendlyTarget(brawler, target, bonusActionOnly, onSubmitted, onCompleted, onFailed)
@@ -94,6 +157,36 @@ local function findTarget(brawler, bonusActionOnly, onSubmitted, onCompleted, on
             userId = Osi.GetReservedUserID(brawler.uuid)
             wasHealRequested = State.Session.HealRequested[userId]
         end
+        local weightedTargets = M.Pick.getWeightedTargets(brawler, brawlers, bonusActionOnly, M.Pick.whoNeedsHealing(brawler.uuid))
+        debugDump(weightedTargets)
+        if brawler.badTargets then
+            local kept = {}
+            for uuid, weight in pairs(weightedTargets) do
+                if not isAvoided(brawler, uuid) then
+                    kept[uuid] = weight
+                end
+            end
+            -- nobody else around, better to keep trying than to stand still
+            if next(kept) then
+                weightedTargets = kept
+            end
+        end
+        -- the heal check can say yes and then nothing's castable (resources, range). hit something instead of idling
+        local function attackInstead(err)
+            local hostileUuid, hostileWeight
+            if NO_HEAL_ERRORS[err] then
+                for uuid, weight in pairs(weightedTargets) do
+                    if (hostileWeight == nil or weight < hostileWeight) and M.Utils.isHostileTarget(brawler.uuid, uuid) then
+                        hostileUuid, hostileWeight = uuid, weight
+                    end
+                end
+            end
+            if not hostileUuid then
+                return onFailed(err)
+            end
+            debugPrint(brawler.displayName, "no heal to give, attacking instead", M.Utils.getDisplayName(hostileUuid))
+            return actOnHostileTarget(brawler, brawlers[hostileUuid], bonusActionOnly, onSubmitted, onCompleted, onFailed)
+        end
         if wasHealRequested then
             local friendlyTargetUuid = M.Pick.whoNeedsHealing(brawler.uuid)
             if friendlyTargetUuid and brawlers[friendlyTargetUuid] then
@@ -101,11 +194,9 @@ local function findTarget(brawler, bonusActionOnly, onSubmitted, onCompleted, on
                 return actOnFriendlyTarget(brawler, brawlers[friendlyTargetUuid], bonusActionOnly, function (request)
                     State.Session.HealRequested[userId] = false
                     onSubmitted(request)
-                end, onCompleted, onFailed)
+                end, onCompleted, attackInstead)
             end
         end
-        local weightedTargets = M.Pick.getWeightedTargets(brawler, brawlers, bonusActionOnly, M.Pick.whoNeedsHealing(brawler.uuid))
-        debugDump(weightedTargets)
         local targetUuid = M.Pick.decideOnTarget(weightedTargets)
         if targetUuid then
             local targetBrawler = brawlers[targetUuid]
@@ -113,7 +204,7 @@ local function findTarget(brawler, bonusActionOnly, onSubmitted, onCompleted, on
                 if M.Utils.isHostileTarget(brawler.uuid, targetUuid) then
                     return actOnHostileTarget(brawler, targetBrawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
                 else
-                    return actOnFriendlyTarget(brawler, targetBrawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
+                    return actOnFriendlyTarget(brawler, targetBrawler, bonusActionOnly, onSubmitted, onCompleted, attackInstead)
                 end
             end
         end
@@ -160,6 +251,10 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     end
     if State.Settings.TurnBasedSwarmMode and M.Osi.IsPartyMember(brawler.uuid, 1) == 1 and playedByGameAI(brawler.uuid) then
         return onFailed("the game's AI is playing this one")
+    end
+    -- moving for a new action flushes the osiris queue, which cancels the cast still going from the last pulse
+    if not State.Settings.TurnBasedSwarmMode and M.Osi.IsInForceTurnBasedMode(brawler.uuid) == 0 and Actions.isCasting(brawler.uuid) then
+        return onFailed("still casting")
     end
     if M.Utils.isPlayerOrAlly(brawler.uuid) and not bonusActionOnly and willHelp(brawler) then
         local players = State.Session.Players
