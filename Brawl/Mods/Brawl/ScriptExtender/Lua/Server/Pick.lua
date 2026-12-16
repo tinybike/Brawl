@@ -71,7 +71,7 @@ local function getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineO
     end
     -- If this spell has a damage type, favor vulnerable enemies
     -- (NB: this doesn't account for physical weapon damage, which is attached to the weapon itself -- todo)
-    if State.Settings.TurnBasedSwarmMode and spell.damageType ~= nil and spell.damageType ~= "None" then
+    if spell.damageType ~= nil and spell.damageType ~= "None" then
         weight = weight + M.Pick.getResistanceWeight(spell, targetUuid)
     end
     -- Adjust by spell type (damage and healing spells are somewhat favored in general)
@@ -208,6 +208,9 @@ local function isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isS
     if spell.isSelfOnly and uuid ~= targetUuid then
         return false
     end
+    if spell.cantTargetSelf and uuid == targetUuid then
+        return false
+    end
     -- cheat spells from other mods sit above 9, nothing real does
     if spell.level > 9 then
         return false
@@ -249,6 +252,9 @@ local function isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilen
     end
     -- would just fail to cast on anyone else
     if spell.isSelfOnly and uuid ~= targetUuid then
+        return false
+    end
+    if spell.cantTargetSelf and uuid == targetUuid then
         return false
     end
     if M.Utils.startsWith(spellName, "Shout_EndRage") then
@@ -348,6 +354,20 @@ local function getWeightedSpells(brawler, targetUuid, preparedSpells, distanceTo
                 isAvailable = isCompanionSpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, distanceToTarget, companion.targetDistanceToParty, companion.allowAoE, bonusActionOnly)
             else
                 isAvailable = isEnemySpellAvailable(uuid, targetUuid, spellName, spell, isSilenced, isConcentrating, bonusActionOnly)
+            end
+            -- offhand attacks fail unless a main hand attack went first this turn
+            if isAvailable and not bonusActionOnly and spellName:find("OffhandAttack", 1, true) then
+                isAvailable = false
+            end
+            -- casting at something immune just burns the turn, and it'd get picked again next time
+            if isAvailable and uuid ~= targetUuid then
+                if spell.type == "Damage" and spell.damageType and spell.damageType ~= "None" and M.Pick.getResistanceWeight(spell, targetUuid) <= -1000 then
+                    isAvailable = false
+                end
+                local status = spell.type == "Control" and (spell.applyStatusOnSuccess or spell.applyStatus)
+                if status and M.Osi.IsImmuneToStatus(targetUuid, status, "") == 1 then
+                    isAvailable = false
+                end
             end
             if isAvailable and checkConditions(uuids, spell) then
                 weightedSpells[spellName] = getSpellWeight(uuid, spellName, spell, distanceToTarget, hasLineOfSight, brawler.archetype, spell.type, amountNeeded, brawler.numExtraAttacks, targetUuid)

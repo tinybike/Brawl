@@ -449,6 +449,8 @@ local function getSpellInfo(spellName, spell)
         applyStatus = checkForApplyStatus(spell, "SpellProperties"),
         isConcentration = checkForConcentration(spell.SpellFlags),
         isSelfOnly = hasCondition(spell.TargetConditions, "Self()"),
+        -- projectiles can't be aimed at yourself, the game answers InvalidTarget
+        cantTargetSelf = Utils.isProjectileSpell(spellName) or spell.TargetConditions:find("not%s+Self%(%)") ~= nil,
         isCharacterOnly = hasCondition(spell.TargetConditions, "Character()"),
         conditions = {
             caster = parseRequirementString(spell.RequirementConditions),
