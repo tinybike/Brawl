@@ -3,6 +3,10 @@ local debugDump = Utils.debugDump
 local clearOsirisQueue = Utils.clearOsirisQueue
 local noop = Utils.noop
 
+local MAX_CHASE_DISTANCE = 80
+local MELEE_REACH_MAX = 3
+local REACH_MARGIN = 0.5
+
 local function playerMovementDistanceToSpeed(movementDistance)
     if movementDistance > 10 then
         return "Sprint"
@@ -464,6 +468,30 @@ local function getEffectiveSpellRange(uuid, spellName)
     return M.Utils.convertSpellRangeToNumber(M.Utils.getSpellRange(spellName), uuid)
 end
 
+-- smallest AI bound, so a creature never counts as bigger than it is
+local function getBodyRadius(uuid)
+    local entity = Ext.Entity.Get(uuid)
+    local radius = 0
+    if entity and entity.Bound then
+        for _, bound in pairs(entity.Bound.Bound.AIBounds) do
+            if bound.Radius > 0 and (radius == 0 or bound.Radius < radius) then
+                radius = bound.Radius
+            end
+        end
+    end
+    return radius
+end
+
+-- melee reach goes from body edge to body edge, an ogre can hit you from well past 1.5 m centre to centre.
+-- ranged stays as it was, padding the far end of a bow shot would only add misses
+local function getSpellReach(uuid, targetUuid, spellName)
+    local range = getEffectiveSpellRange(uuid, spellName)
+    if uuid == targetUuid or range > MELEE_REACH_MAX then
+        return range
+    end
+    return range + math.max(0, getBodyRadius(uuid) + getBodyRadius(targetUuid) - REACH_MARGIN)
+end
+
 -- NB: why does this sometimes enqueue multiple movements? trigger onFailed before that happens / clear out ActiveMovements between attempts
 local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusActionOnly, onSuccess, onFailed)
     onSuccess = onSuccess or noop
@@ -474,11 +502,16 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
     local function swarmRunOver()
         return State.Settings.TurnBasedSwarmMode and swarmRun ~= nil and State.Session.SwarmRun ~= swarmRun
     end
-    local spellRange = getEffectiveSpellRange(uuid, spellName)
-    debugPrint(M.Utils.getDisplayName(uuid), "got effective spell range", spellName, spellRange)
-    -- if unit can’t move at all (sentinel foe etc)
+    local spellRange = getSpellReach(uuid, targetUuid, spellName)
+    local startDistance = M.Osi.GetDistanceTo(uuid, targetUuid)
+    debugPrint(M.Utils.getDisplayName(uuid), "got effective spell range", spellName, spellRange, startDistance)
+    -- a party member in camp can still be in the city fight, don't path or jump across the map
+    if startDistance > MAX_CHASE_DISTANCE then
+        return onFailed("target too far")
+    end
+    -- can't move at all (sentinel etc)
     if not M.Utils.canMove(uuid) then
-        if M.Osi.GetDistanceTo(uuid, targetUuid) - spellRange > 0 then
+        if startDistance - spellRange > 0 then
             return onFailed("can't move")
         end
     end
@@ -505,6 +538,11 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
                 movementRetries = movementRetries + 1
                 debugPrint(M.Utils.getDisplayName(uuid), "movement correction retry", movementRetries, postMoveDist, spellRange, remaining)
                 return tryMove(remaining, false, false)
+            end
+            -- casting from here goes in with NoMovement and the game just says InvalidTarget. swarm checks range in useSpell
+            if not State.Settings.TurnBasedSwarmMode and postMoveDist - spellRange > 0 then
+                debugPrint(M.Utils.getDisplayName(uuid), "still out of range after moving", postMoveDist, spellRange)
+                return onFailed("still out of range")
             end
             return onSuccess()
         end
@@ -582,7 +620,7 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
                 debugPrint(M.Utils.getDisplayName(uuid), "goal within range, moving to")
                 return moveToPosition(uuid, path.Nodes[#path.Nodes].Position, override, onSuccessWithCorrection, onFailed)
             end
-            -- scan for best in‑range node and fallback
+            -- best in-range node, plus a fallback
             local bestPos, bestDist = nil, -1
             local farPos, farDist = nil, -1
             local nextPos, nextDist = nil, nil
@@ -792,6 +830,8 @@ return {
     approachCommander = approachCommander,
     calculateJumpDistance = calculateJumpDistance,
     moveIntoPositionForSpell = moveIntoPositionForSpell,
+    getSpellReach = getSpellReach,
+    MAX_CHASE_DISTANCE = MAX_CHASE_DISTANCE,
     holdPosition = holdPosition,
     repositionRelativeToTarget = repositionRelativeToTarget,
     setMovementSpeedThresholds = setMovementSpeedThresholds,

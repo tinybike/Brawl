@@ -2,6 +2,8 @@ local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 local noop = Utils.noop
 
+local CAST_GRACE_MS = 3000
+
 local function getActionInProgress(casterUuid, requestUuid)
     local actionsInProgress = State.Session.ActionsInProgress[casterUuid]
     if actionsInProgress and next(actionsInProgress) then
@@ -33,7 +35,19 @@ local function registerActionInProgress(casterUuid, spellName, requestUuid, onCo
         requestUuid = requestUuid,
         onCompleted = onCompleted or noop,
         onFailed = onFailed or noop,
+        queuedAt = Ext.Utils.MonotonicTime(),
     })
+end
+
+-- casts that never report back would block the caster for good, so only recent ones count
+local function isCasting(casterUuid)
+    local now = Ext.Utils.MonotonicTime()
+    for _, actionInProgress in ipairs(State.Session.ActionsInProgress[casterUuid] or {}) do
+        if now - actionInProgress.queuedAt < CAST_GRACE_MS then
+            return true
+        end
+    end
+    return false
 end
 
 local function removeActionInProgress(casterUuid, requestUuid)
@@ -315,7 +329,7 @@ local function useSpell(casterUuid, targetUuid, spellName, isFriendlyTarget, var
         return onFailed("no stats for " .. spellName)
     end
     if State.Settings.TurnBasedSwarmMode then
-        local spellRange = M.Utils.convertSpellRangeToNumber(M.Utils.getSpellRange(spellName), casterUuid)
+        local spellRange = Movement.getSpellReach(casterUuid, targetUuid, spellName)
         local distanceTo = M.Osi.GetDistanceTo(casterUuid, targetUuid)
         if distanceTo ~= nil and math.floor(distanceTo) > spellRange then
             local err = "cast failed, out of range" .. M.Utils.getDisplayName(casterUuid) .. " " .. M.Utils.getDisplayName(targetUuid) .. " " .. tostring(distanceTo) .. " " .. tostring(spellRange) .. " " .. spellName
@@ -331,8 +345,26 @@ local function useSpell(casterUuid, targetUuid, spellName, isFriendlyTarget, var
             end
         end
     end
+    local retried = false
+    local function onCastFailed(err)
+        -- our own reaction (an AoO mostly) going off between queue and cast drops the cast. swarm retries on its own
+        if tostring(err) ~= "Canceled" or retried or State.Settings.TurnBasedSwarmMode then
+            return onFailed(err)
+        end
+        retried = true
+        Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
+            if not Utils.canAct(casterUuid) or Osi.IsDead(targetUuid) == 1
+                    or Osi.GetDistanceTo(casterUuid, targetUuid) > Movement.getSpellReach(casterUuid, targetUuid, spellName) then
+                return onFailed(err)
+            end
+            debugPrint(M.Utils.getDisplayName(casterUuid), "cast got canceled, trying once more", spellName)
+            local retry = buildSpellRequest(casterUuid, spellName, targetUuid, Utils.createUuid(), isFriendlyTarget)
+            registerActionInProgress(casterUuid, spellName, retry.RequestGuid, onCompleted, onCastFailed)
+            submitSpellRequest(retry)
+        end)
+    end
     local request = buildSpellRequest(casterUuid, spellName, targetUuid, Utils.createUuid(), isFriendlyTarget)
-    registerActionInProgress(casterUuid, spellName, request.RequestGuid, onCompleted, onFailed)
+    registerActionInProgress(casterUuid, spellName, request.RequestGuid, onCompleted, onCastFailed)
     submitSpellRequest(request)
     onSubmitted(request)
 end
@@ -380,6 +412,7 @@ return {
     getActionInProgress = getActionInProgress,
     getActionInProgressByName = getActionInProgressByName,
     removeActionInProgress = removeActionInProgress,
+    isCasting = isCasting,
     handleExtraAttacks = handleExtraAttacks,
     submitSpellRequest = submitSpellRequest,
     queueSpellRequest = queueSpellRequest,
