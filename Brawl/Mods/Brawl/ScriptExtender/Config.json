@@ -1,5 +1,5 @@
 {
-    "RequiredVersion": 25,
+    "RequiredVersion": 33,
     "ModTable": "Brawl",
     "FeatureFlags": ["Lua"]
 }
