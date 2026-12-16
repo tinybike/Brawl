@@ -459,6 +459,19 @@ local function whoNeedsHealing(uuid)
     return friendlyTargetUuid
 end
 
+-- same check the heal pick runs later, otherwise a companion walks up to a hurt ally and then has nothing to cast
+local function hasHealFor(brawler, targetUuid, preparedSpells, distanceToTarget, bonusActionOnly)
+    if M.Osi.GetHitpointsPercentage(targetUuid) >= 100 then
+        return false
+    end
+    local companion = nil
+    if M.Osi.IsPlayer(brawler.uuid) == 1 then
+        companion = {targetDistanceToParty = 0, allowAoE = true}
+    end
+    local missingHp = M.Osi.GetMaxHitpoints(targetUuid) - M.Osi.GetHitpoints(targetUuid)
+    return next(getWeightedSpells(brawler, targetUuid, preparedSpells, distanceToTarget, {"Healing"}, missingHp, bonusActionOnly, companion)) ~= nil
+end
+
 -- Attacking targets: prioritize close targets with less remaining HP
 -- (Lowest weight = most desireable target)
 local function getWeightedTargets(brawler, potentialTargets, bonusActionOnly, healingNeeded)
@@ -492,13 +505,16 @@ local function getWeightedTargets(brawler, potentialTargets, bonusActionOnly, he
     local canHealSelf = preparedSpells and M.State.hasDirectHeal(uuid, preparedSpells, false, bonusActionOnly)
     local canHealOthers = preparedSpells and M.State.hasDirectHeal(uuid, preparedSpells, true, bonusActionOnly)
     debugPrint(brawler.displayName, "has direct heal (self/others)?", canHealSelf, canHealOthers)
+    -- downed players die in seconds in real time, so enemies only go for them when there's nobody else
+    local skipDowned = not State.Settings.TurnBasedSwarmMode and not isPlayerOrAlly
+    local downedTargets = {}
     for potentialTargetUuid, _ in pairs(potentialTargets) do
         if not M.Utils.isToT() or (Mods.ToT.PersistentVars.Scenario and potentialTargetUuid ~= Mods.ToT.PersistentVars.Scenario.CombatHelper) then
             debugPrint(brawler.displayName, "checking potential target", M.Utils.getDisplayName(potentialTargetUuid), potentialTargetUuid)
             local weightedTarget
             if (M.Utils.isAliveAndCanFight(potentialTargetUuid) or M.Utils.isDowned(potentialTargetUuid)) and (healingNeeded or M.Osi.IsAlly(uuid, potentialTargetUuid) == 0) then
                 if uuid == potentialTargetUuid then
-                    if canHealSelf then
+                    if canHealSelf and hasHealFor(brawler, uuid, preparedSpells, 0, bonusActionOnly) then
                         local targetHp = M.Osi.GetHitpoints(potentialTargetUuid)
                         local targetHpPct = M.Osi.GetHitpointsPercentage(potentialTargetUuid)
                         weightedTarget = getWeightedTarget(tactic, 0, targetHp, targetHpPct, true, isHealer, false, nil, nil, potentialTargetUuid, anchorCharacterUuid)
@@ -513,13 +529,16 @@ local function getWeightedTargets(brawler, potentialTargets, bonusActionOnly, he
                         ableToTarget = false
                     end
                     debugPrint(isHostile, ableToTarget, State.Session.ActiveCombatGroups[brawler.combatGroupId], State.Session.IsAttackingOrBeingAttackedByPlayer[potentialTargetUuid])
-                    if M.Utils.isToT() or ableToTarget or State.Session.ActiveCombatGroups[brawler.combatGroupId] then
+                    -- someone in camp or another area can still be in the same combat, nobody gets there from here
+                    local tooFar = distanceToTarget > M.Movement.MAX_CHASE_DISTANCE
+                    if not tooFar and (M.Utils.isToT() or ableToTarget or State.Session.ActiveCombatGroups[brawler.combatGroupId]) then
                         -- heals only open up friendly targets, never hostiles that failed the validity check
                         local canTarget
                         if isHostile then
                             canTarget = M.Utils.isValidHostileTarget(uuid, potentialTargetUuid)
                         else
                             canTarget = canHealOthers and M.Osi.IsAlly(uuid, potentialTargetUuid) == 1
+                                and hasHealFor(brawler, potentialTargetUuid, preparedSpells, distanceToTarget, bonusActionOnly)
                         end
                         if canTarget then
                             local hasPathToTarget = nil
@@ -551,6 +570,19 @@ local function getWeightedTargets(brawler, potentialTargets, bonusActionOnly, he
             end
             if weightedTarget ~= nil then
                 weightedTargets[potentialTargetUuid] = weightedTarget
+                if skipDowned and M.Utils.isDowned(potentialTargetUuid) then
+                    downedTargets[potentialTargetUuid] = true
+                end
+            end
+        end
+    end
+    if next(downedTargets) then
+        for targetUuid, _ in pairs(weightedTargets) do
+            if not downedTargets[targetUuid] then
+                for downedUuid, _ in pairs(downedTargets) do
+                    weightedTargets[downedUuid] = nil
+                end
+                break
             end
         end
     end
