@@ -132,7 +132,7 @@ local function applyFactionWhenMerged(guids, host)
         if done then return end
         done = true
         if handle then Ext.Osiris.UnregisterListener(handle); handle = nil end
-        debugPrint("[Encounters] applyFactionWhenMerged timeout (30s) — applying anyway")
+        debugPrint("[Encounters] applyFactionWhenMerged timeout (30s), applying anyway")
         applyFaction()
     end)
 end

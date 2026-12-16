@@ -79,15 +79,10 @@ local function actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted,
         else
             actionToTake = "Target_MainHandAttack"
         end
-        -- oozes and some summons don't have one, don't keep trying every pulse
-        local hasAttack = false
-        for _, prepared in pairs(preparedSpells) do
-            if prepared.OriginatorPrototype == actionToTake then
-                hasAttack = true
-                break
-            end
+        -- oozes and some summons don't have one, and no action left means it'd just fail
+        if not Resources.hasEnoughToCastSpell(brawler.uuid, actionToTake) then
+            actionToTake = nil
         end
-        actionToTake = hasAttack and actionToTake or nil
         debugPrint(brawler.displayName, "no spell picked, falling back to", actionToTake)
     end
     if not actionToTake then

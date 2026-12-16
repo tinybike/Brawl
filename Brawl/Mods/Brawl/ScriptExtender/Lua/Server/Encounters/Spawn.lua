@@ -23,7 +23,7 @@ function Spawn.enemyAt(templateUuid, point, host, label)
                 tostring(tmpl.Name), tostring(tmpl.Stats),
                 tostring(tmpl.ParentTemplateId), tostring(tmpl.Equipment ~= "" and tmpl.Equipment or "(empty)")))
         else
-            debugPrint(string.format("[Encounters] CreateAt failed at %s template=%s (Ext.Template.GetTemplate returned nil — template not registered)",
+            debugPrint(string.format("[Encounters] CreateAt failed at %s template=%s (Ext.Template.GetTemplate returned nil, template not registered)",
                 label or "?", tostring(templateUuid)))
         end
         return nil
