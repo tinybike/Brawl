@@ -15,12 +15,21 @@ local function initialize()
     end
 end
 
--- Always send: opens the Brawl Menu (Loadouts/Encounters tabs) regardless of LeaderboardEnabled. Payload includes enabled state for the tab UI.
-local function showForUser(userId)
-    Ext.ServerNet.PostMessageToUser(userId, "Leaderboard", Ext.Json.Stringify({
+local function menuPayload()
+    return Ext.Json.Stringify({
         enabled = State.Settings.LeaderboardEnabled == true,
         board = State.Session.Leaderboard,
-    }))
+    })
+end
+
+-- Always send: opens the Brawl Menu (Loadouts/Encounters tabs) regardless of LeaderboardEnabled. Payload includes enabled state for the tab UI.
+local function showForUser(userId)
+    Ext.ServerNet.PostMessageToUser(userId, "Brawl_Leaderboard", menuPayload())
+end
+
+-- clients only redraw this if they have the window open
+local function refreshOpenWindows()
+    Ext.ServerNet.BroadcastMessage("Brawl_LeaderboardRefresh", menuPayload())
 end
 
 local function postDataToClients()
@@ -30,7 +39,7 @@ local function postDataToClients()
         end
         State.Session.LeaderboardUpdateTimer = Ext.Timer.WaitFor(Constants.LEADERBOARD_UPDATE_TIMEOUT, function ()
             State.Session.LeaderboardUpdateTimer = nil
-            Ext.ServerNet.BroadcastMessage("UpdateLeaderboard", Ext.Json.Stringify(State.Session.Leaderboard))
+            Ext.ServerNet.BroadcastMessage("Brawl_UpdateLeaderboard", Ext.Json.Stringify(State.Session.Leaderboard))
         end)
     end
 end
@@ -46,8 +55,13 @@ local function isExcludedHeal(status)
     return false
 end
 
+-- heals and hits with no real source come in as the null uuid, and items (barrels, traps) aren't anyone's score
+local function isScorable(uuid)
+    return uuid ~= nil and uuid ~= Constants.NULL_UUID and Osi.IsCharacter(uuid) == 1
+end
+
 local function updateKills(uuid)
-    if State.Settings.LeaderboardEnabled and Osi.IsCharacter(uuid) == 1 then
+    if State.Settings.LeaderboardEnabled and isScorable(uuid) then
         State.Session.Leaderboard[uuid] = State.Session.Leaderboard[uuid] or {}
         State.Session.Leaderboard[uuid].name = State.Session.Leaderboard[uuid].name or (M.Utils.getDisplayName(uuid) or "")
         State.Session.Leaderboard[uuid].kills = State.Session.Leaderboard[uuid].kills or 0
@@ -57,7 +71,7 @@ local function updateKills(uuid)
 end
 
 local function updateHealing(healerUuid, targetUuid, amount)
-    if State.Settings.LeaderboardEnabled and Osi.IsCharacter(targetUuid) == 1 then
+    if State.Settings.LeaderboardEnabled and isScorable(healerUuid) and isScorable(targetUuid) then
         State.Session.Leaderboard[targetUuid] = State.Session.Leaderboard[targetUuid] or {}
         State.Session.Leaderboard[targetUuid].name = State.Session.Leaderboard[targetUuid].name or (M.Utils.getDisplayName(targetUuid) or "")
         State.Session.Leaderboard[targetUuid].healingTaken = State.Session.Leaderboard[targetUuid].healingTaken or 0
@@ -74,12 +88,12 @@ local function updateHealing(healerUuid, targetUuid, amount)
 end
 
 local function updateDamage(attackerUuid, defenderUuid, amount)
-    if State.Settings.LeaderboardEnabled and Osi.IsCharacter(defenderUuid) == 1 then
+    if State.Settings.LeaderboardEnabled and isScorable(defenderUuid) then
         State.Session.Leaderboard[defenderUuid] = State.Session.Leaderboard[defenderUuid] or {}
         State.Session.Leaderboard[defenderUuid].name = State.Session.Leaderboard[defenderUuid].name or (M.Utils.getDisplayName(defenderUuid) or "")
         State.Session.Leaderboard[defenderUuid].damageTaken = State.Session.Leaderboard[defenderUuid].damageTaken or 0
         State.Session.Leaderboard[defenderUuid].damageTaken = State.Session.Leaderboard[defenderUuid].damageTaken + amount
-        if attackerUuid ~= defenderUuid then
+        if attackerUuid ~= defenderUuid and isScorable(attackerUuid) then
             State.Session.Leaderboard[attackerUuid] = State.Session.Leaderboard[attackerUuid] or {}
             State.Session.Leaderboard[attackerUuid].name = State.Session.Leaderboard[attackerUuid].name or (M.Utils.getDisplayName(attackerUuid) or "")
             State.Session.Leaderboard[attackerUuid].damageDone = State.Session.Leaderboard[attackerUuid].damageDone or 0
@@ -154,6 +168,7 @@ end
 return {
     initialize = initialize,
     showForUser = showForUser,
+    refreshOpenWindows = refreshOpenWindows,
     postDataToClients = postDataToClients,
     isExcludedHeal = isExcludedHeal,
     updateKills = updateKills,
