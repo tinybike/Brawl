@@ -33,7 +33,12 @@ for _, hotkey in ipairs(Hotkeys) do
     hotkey.padOverride = false
 end
 local MovePartyChordEnabled = true
+-- the server says when this changes, the hotkey toggle isn't saved to MCM
+local ModEnabled = true
+-- the only hotkeys that still do something while Brawl is off
+local allowedWhileOff = {mod_toggle = true, mode_toggle = true, leaderboard_toggle = true}
 if MCM then
+    ModEnabled = MCM.Get("mod_enabled") ~= false
     for _, hotkey in ipairs(Hotkeys) do
         local padId = "controller_" .. hotkey.id .. "_hotkey"
         hotkey.key = MCM.Get(hotkey.id .. "_hotkey")
@@ -231,65 +236,67 @@ end
 
 local function postPauseToggle()
     local ctrl = getDirectlyControlledCharacter()
-    local inFTB = isInFTB(ctrl)
-    if inFTB then
-        Ext.ClientNet.PostMessageToServer("ExitFTB", "")
+    if not ctrl then
+        return
+    end
+    if isInFTB(ctrl) then
+        Ext.ClientNet.PostMessageToServer("Brawl_ExitFTB", "")
     else
-        Ext.ClientNet.PostMessageToServer("EnterFTB", "")
+        Ext.ClientNet.PostMessageToServer("Brawl_EnterFTB", "")
     end
 end
 
 local function postRequestLoadouts()
-    Ext.ClientNet.PostMessageToServer("RequestLoadouts", "")
+    Ext.ClientNet.PostMessageToServer("Brawl_RequestLoadouts", "")
 end
 
 local function postSaveLoadout(characterUuid)
-    Ext.ClientNet.PostMessageToServer("SaveLoadout", Ext.Json.Stringify({characterUuid = characterUuid}))
+    Ext.ClientNet.PostMessageToServer("Brawl_SaveLoadout", Ext.Json.Stringify({characterUuid = characterUuid}))
 end
 
 local function postLoadLoadout(characterUuid, index)
-    Ext.ClientNet.PostMessageToServer("LoadLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index}))
+    Ext.ClientNet.PostMessageToServer("Brawl_LoadLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index}))
 end
 
 local function postOverwriteLoadout(characterUuid, index)
-    Ext.ClientNet.PostMessageToServer("OverwriteLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index}))
+    Ext.ClientNet.PostMessageToServer("Brawl_OverwriteLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index}))
 end
 
 local function postDeleteLoadout(characterUuid, index)
-    Ext.ClientNet.PostMessageToServer("DeleteLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index}))
+    Ext.ClientNet.PostMessageToServer("Brawl_DeleteLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index}))
 end
 
 local function postRenameLoadout(characterUuid, index, name)
-    Ext.ClientNet.PostMessageToServer("RenameLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index, name = name}))
+    Ext.ClientNet.PostMessageToServer("Brawl_RenameLoadout", Ext.Json.Stringify({characterUuid = characterUuid, index = index, name = name}))
 end
 
 local function postSetSummonReactionMode(mode)
-    Ext.ClientNet.PostMessageToServer("SetSummonReactionMode", mode)
+    Ext.ClientNet.PostMessageToServer("Brawl_SetSummonReactionMode", mode)
 end
 
 local function postSetSharedCampChestAccess(value)
-    Ext.ClientNet.PostMessageToServer("SetSharedCampChestAccess", value and "1" or "0")
+    Ext.ClientNet.PostMessageToServer("Brawl_SetSharedCampChestAccess", value and "1" or "0")
 end
 
 local function postSetCharacterArchetype(characterUuid, archetype)
-    Ext.ClientNet.PostMessageToServer("SetCharacterArchetype", Ext.Json.Stringify({characterUuid = characterUuid, archetype = archetype}))
+    Ext.ClientNet.PostMessageToServer("Brawl_SetCharacterArchetype", Ext.Json.Stringify({characterUuid = characterUuid, archetype = archetype}))
 end
 
 -- Mirrors the Choices list in MCM_blueprint.json's "active_character_archetype" entry.  Empty string = no override (auto-detect).
 local ARCHETYPE_CHOICES = {"", "melee", "mage", "ranged", "healer", "healer_melee", "melee_magic", "monk", "barbarian"}
 
 local function postClickPosition()
-    Ext.ClientNet.PostMessageToServer("ClickPosition", Ext.Json.Stringify(getPositionInfo()))
+    Ext.ClientNet.PostMessageToServer("Brawl_ClickPosition", Ext.Json.Stringify(getPositionInfo()))
 end
 
 local function postCancelQueuedMovement()
-    Ext.ClientNet.PostMessageToServer("CancelQueuedMovement", "")
+    Ext.ClientNet.PostMessageToServer("Brawl_CancelQueuedMovement", "")
 end
 
 -- Empty payload = hotkey press (server sets AwaitingTarget)
 -- Position payload = chord/follow-up click (server executes immediately)
 local function postMoveParty(positionInfo)
-    Ext.ClientNet.PostMessageToServer("MoveParty", positionInfo and Ext.Json.Stringify(positionInfo) or "")
+    Ext.ClientNet.PostMessageToServer("Brawl_MoveParty", positionInfo and Ext.Json.Stringify(positionInfo) or "")
 end
 
 local function fireHotkey(hotkey, fromPad)
@@ -303,7 +310,7 @@ local function fireHotkey(hotkey, fromPad)
         LoadoutsTabHandle = nil
         LoadoutsContentHandle = nil
     else
-        Ext.ClientNet.PostMessageToServer(fromPad and hotkey.padChannel or hotkey.channel, hotkey.payload or "")
+        Ext.ClientNet.PostMessageToServer("Brawl_" .. (fromPad and hotkey.padChannel or hotkey.channel), hotkey.payload or "")
     end
 end
 
@@ -316,7 +323,7 @@ local function onKeyInput(e)
     if e.Repeat == false and e.Event == "KeyDown" then
         local keybindingPressed = false
         for _, hotkey in ipairs(Hotkeys) do
-            if isKeybindingPressed(e, hotkey.key) then
+            if (ModEnabled or allowedWhileOff[hotkey.id]) and isKeybindingPressed(e, hotkey.key) then
                 fireHotkey(hotkey, false)
                 keybindingPressed = true
             end
@@ -329,12 +336,14 @@ end
 
 local function onControllerButtonPressed(button)
     local override = false
-    Ext.ClientNet.PostMessageToServer("ControllerButtonPressed", button)
-    if button == "A" then
-        postClickPosition()
+    if ModEnabled then
+        Ext.ClientNet.PostMessageToServer("Brawl_ControllerButtonPressed", button)
+        if button == "A" then
+            postClickPosition()
+        end
     end
     for _, hotkey in ipairs(Hotkeys) do
-        if isControllerKeybindingPressed(hotkey.pad) then
+        if (ModEnabled or allowedWhileOff[hotkey.id]) and isControllerKeybindingPressed(hotkey.pad) then
             fireHotkey(hotkey, true)
             if hotkey.padOverride then
                 override = true
@@ -375,7 +384,7 @@ local function onControllerButtonInput(e)
 end
 
 local function onMouseButtonInput(e)
-    if e.Pressed then
+    if e.Pressed and ModEnabled then
         -- "Move Party" is hardcoded to LShift+Right Mouse Button click when MovePartyChordEnabled is set to true.
         -- (Mouse events don't carry modifier info so use ModifiersHeld, tracked via the keyboard listener.)
         if MovePartyChordEnabled and e.Button == 3 and (ModifiersHeld["LSHIFT"] or ModifiersHeld["RSHIFT"]) then
@@ -647,7 +656,7 @@ local function showLeaderboard(payload)
         local hdr = partyTable:AddRow()
         local btnToggle = hdr:AddCell():AddButton(leaderboardEnabled and "Disable" or "Enable")
         btnToggle.OnClick = function()
-            Ext.ClientNet.PostMessageToServer("LeaderboardSetEnabled", tostring(not leaderboardEnabled))
+            Ext.ClientNet.PostMessageToServer("Brawl_LeaderboardSetEnabled", tostring(not leaderboardEnabled))
         end
         hdr:AddCell():AddText("Damage"):SetColor("Text", mediumYellow)
         hdr:AddCell():AddText("Taken"):SetColor("Text", mediumYellow)
@@ -864,23 +873,36 @@ end
 -- the last time the player touched anything, or the server asked for a selection itself
 local LastInputAt = 0
 
+-- RealTime and Encounters/Loot still send these two without the prefix
+local unprefixedChannels = {SelectCharacter = true, Notification = true}
+
 local function onNetMessage(data)
-    if data.Channel == "Brawl_GainedControl" then
+    local channel = data.Channel:match("^Brawl_(.+)") or (unprefixedChannels[data.Channel] and data.Channel)
+    if channel == "GainedControl" then
         DirectlyControlledCharacter = data.Payload
-    elseif data.Channel == "AwaitingTarget" then
+    elseif channel == "ModEnabled" then
+        ModEnabled = data.Payload == "1"
+        if not ModEnabled then
+            AwaitingTarget = false
+        end
+    elseif channel == "AwaitingTarget" then
         AwaitingTarget = data.Payload == "1"
-    elseif data.Channel == "SelectCharacter" then
+    elseif channel == "SelectCharacter" then
         LastInputAt = Ext.Utils.MonotonicTime()
         selectCharacterByUuid(data.Payload)
-    elseif data.Channel == "Notification" then
+    elseif channel == "Notification" then
         showNotification(Ext.Json.Parse(data.Payload))
-    elseif data.Channel == "Leaderboard" then
+    elseif channel == "Leaderboard" then
         showLeaderboard(Ext.Json.Parse(data.Payload))
-    elseif data.Channel == "UpdateLeaderboard" then
+    elseif channel == "LeaderboardRefresh" then
+        if LeaderboardWindow then
+            showLeaderboard(Ext.Json.Parse(data.Payload))
+        end
+    elseif channel == "UpdateLeaderboard" then
         if LeaderboardWindow then
             updateLeaderboard(Ext.Json.Parse(data.Payload))
         end
-    elseif data.Channel == "Loadouts" then
+    elseif channel == "Loadouts" then
         LatestLoadoutsData = Ext.Json.Parse(data.Payload)
         refreshLoadoutsTab()
     elseif data.Channel == "Encounters.AutoSpawnState" then
@@ -915,7 +937,7 @@ local function onNetMessage(data)
         if WildEncountersChanceInput then
             pcall(function() WildEncountersChanceInput.Text = tostring(n) .. "%" end)
         end
-    elseif data.Channel == "DisableDynamicCombatCamera" then
+    elseif channel == "DisableDynamicCombatCamera" then
         disableDynamicCombatCamera()
     -- elseif data.Channel == "NextCombatRound" then
     --     setDirectlyControlledCharacterIndex()
@@ -934,12 +956,12 @@ end
 -- your characters just got one, so it kept wandering off to companions mid-fight. Keep it on the one you control.
 local cameraGuardOn, cameraGuardTicks = true, 0
 -- the character the player picked, and when we last asked the game to put it back
-local chosenUuid, reselectedAt = nil, 0
+local chosenUuid, reselectedAt, reselectTries = nil, 0, 0
 
 local function keepCameraOnControlled()
     cameraGuardTicks = cameraGuardTicks + 1
-    if MCM and cameraGuardTicks % 30 == 1 then
-        cameraGuardOn = MCM.Get("mod_enabled") and not MCM.Get("turn_based_swarm_mode")
+    if cameraGuardTicks % 30 == 1 then
+        cameraGuardOn = ModEnabled and not (MCM and MCM.Get("turn_based_swarm_mode"))
     end
     if not cameraGuardOn then
         return
@@ -958,14 +980,21 @@ local function keepCameraOnControlled()
     if controlled.Uuid.EntityUuid ~= chosenUuid then
         local chosen = chosenUuid and Ext.Entity.Get(chosenUuid)
         local chosenUp = chosen and chosen.Health and chosen.Health.Hp > 0
-        if fighting and chosenUp and now - LastInputAt > 600 then
+        -- a character handed to another player, or a change the game keeps forcing (cutscene, possession), wins
+        local sameUser = chosen and chosen.UserReservedFor and controlled.UserReservedFor
+            and chosen.UserReservedFor.UserID == controlled.UserReservedFor.UserID
+        if fighting and chosenUp and sameUser and reselectTries < 3 and now - LastInputAt > 600 then
             if now - reselectedAt > 300 then
                 reselectedAt = now
+                reselectTries = reselectTries + 1
                 selectCharacterByUuid(chosenUuid)
             end
             return
         end
         chosenUuid = controlled.Uuid.EntityUuid
+        reselectTries = 0
+    elseif now - reselectedAt > 2000 then
+        reselectTries = 0
     end
     if not fighting then
         return
@@ -992,7 +1021,7 @@ local function onSessionLoaded()
     Ext.Events.NetMessage:Subscribe(onNetMessage)
     -- APoCS settling signal: ecl::camera component is client-only, so listen here and ping server.
     Ext.Entity.OnCreateDeferred("CameraArriveWatcher", function(entity)
-        Ext.ClientNet.PostMessageToServer("APoCSCameraReady", "")
+        Ext.ClientNet.PostMessageToServer("Brawl_APoCSCameraReady", "")
     end)
 end
 
