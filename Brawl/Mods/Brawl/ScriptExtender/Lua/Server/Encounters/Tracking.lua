@@ -28,6 +28,15 @@ function Encounters.Tracking.count()
     return n
 end
 
+-- spawns still up in this level, the saved list also holds ones left behind elsewhere
+function Encounters.Tracking.countAlive()
+    local n = 0
+    for uuid in pairs(Encounters.Tracking.spawned) do
+        if Ext.Entity.Get(uuid) and Osi.IsDead(uuid) == 0 then n = n + 1 end
+    end
+    return n
+end
+
 function Encounters.Tracking.clear()
     Encounters.Tracking.spawned = {}
     Encounters.Tracking.pendingPileScore = 0

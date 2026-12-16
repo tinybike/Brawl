@@ -237,9 +237,55 @@ local function makeHostileToAll(spawnedGuids)
     debugPrint(string.format("[Encounters] hostileToAll: %d bystanders, %d pairs engaged", bystanderCount, engaged))
 end
 
+local BYSTANDER_RADIUS_M = 30
+local MAX_LIVING_SPAWNS = 20
+
+-- Spawns pull in whoever is close: camp companions, story NPCs and neutral townsfolk all got dragged into
+-- fights they couldn't leave. Returns why it's not safe here, or nil.
+local function spawnBlocker(host)
+    local hostEntity = Ext.Entity.Get(host)
+    if not hostEntity or not hostEntity.Transform then return "No spawn point" end
+    if hostEntity.CampPresence ~= nil then return "No encounters in camp" end
+    if State.Session.IsInDialog then return "No encounters during dialog" end
+
+    local hostPos = hostEntity.Transform.Transform.Translate
+    local hostCombat = Osi.CombatGetGuidFor(host)
+    local rangeSquared = BYSTANDER_RADIUS_M * BYSTANDER_RADIUS_M
+    for _, e in ipairs(Ext.Entity.GetAllEntitiesWithComponent("ServerCharacter")) do
+        local uuid = e.Uuid and e.Uuid.EntityUuid
+        local pos = e.Transform and e.Transform.Transform.Translate
+        if uuid and pos and uuid ~= host then
+            local dx, dy, dz = pos[1] - hostPos[1], pos[2] - hostPos[2], pos[3] - hostPos[3]
+            if dx*dx + dy*dy + dz*dz <= rangeSquared
+                    and Osi.IsDead(uuid) == 0
+                    and Osi.IsPartyMember(uuid, 1) ~= 1
+                    and not Encounters.Tracking.spawned[uuid]
+                    and not Utils.isCombatHelper(uuid) then
+                -- enemies we're already fighting are fine, story NPCs off doing their own thing aren't
+                local fightingUs = hostCombat and hostCombat ~= "" and Osi.CombatGetGuidFor(uuid) == hostCombat
+                if Osi.IsEnemy(host, uuid) == 0 or (e.IsGlobal and not fightingUs) then
+                    debugPrint(string.format("[Encounters] spawn refused, bystander %s", uuid))
+                    return "Too many people around for an encounter"
+                end
+            end
+        end
+    end
+end
+
 function Encounters.spawnAtPlayer(opts)
     opts = opts or {}
     local host = opts.host or Osi.GetHostCharacter()
+    local blocker = spawnBlocker(host)
+    local alive = Encounters.Tracking.countAlive()
+    if not blocker and alive >= MAX_LIVING_SPAWNS then
+        blocker = "Too many encounter enemies still up"
+    end
+    if blocker then
+        debugPrint("[Encounters] spawnAtPlayer refused: " .. blocker)
+        if not opts.quiet then Utils.showNotification(host, blocker) end
+        return nil, blocker
+    end
+
     local playerLevel = opts.levelOverride or Compositions.hostLevel(host)
     local difficultyOffset = opts.difficultyOffset or 0
     local effLevel = math.max(1, playerLevel + difficultyOffset)
@@ -251,13 +297,17 @@ function Encounters.spawnAtPlayer(opts)
         debugPrint("[Encounters] spawnAtPlayer: pickEncounterByTier returned no picks")
         return
     end
+    -- boss is picked first, so trimming from the end keeps it
+    while #picks > MAX_LIVING_SPAWNS - alive do
+        table.remove(picks)
+    end
 
     local anchorCount = opts.anchorCount or math.max(3, #picks)  -- one anchor per pick, no shared spawn positions
     local maxRadius = opts.maxRadius or opts.radius or 11
     local minRadius = opts.minRadius or 5
     local jitterM = opts.jitterM or 0
 
-    debugPrint(string.format("[Encounters] spawnAtPlayer: playerLevel=%d (eff=%d) budget=%d → %d picks hostileToAll=%s",
+    debugPrint(string.format("[Encounters] spawnAtPlayer: playerLevel=%d (eff=%d) budget=%d, %d picks hostileToAll=%s",
         playerLevel, effLevel, budget, #picks, tostring(hostileToAll)))
 
     local anchors = SpawnPoints.ringAround(host, anchorCount, maxRadius, minRadius)
@@ -401,7 +451,11 @@ Ext.Osiris.RegisterListener("EnteredCombat", 2, "after", function(entityGuid, co
     end
     Encounters.AutoSpawnedCombats[combatGuid] = true
     local host = M.Osi.GetUUID(entityGuid) or Osi.GetHostCharacter()
-    Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host})
+    -- give the enemies a moment to join, or the bystander check sees them as not in our fight yet
+    Ext.Timer.WaitFor(1000, function()
+        if Osi.CombatGetGuidFor(host) ~= combatGuid then return end
+        Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host})
+    end)
 end)
 
 Ext.Osiris.RegisterListener("CombatEnded", 1, "after", function(combatGuid)
@@ -412,7 +466,11 @@ Ext.Osiris.RegisterListener("LongRestFinished", 0, "after", function()
     Encounters.Tracking.removeAllSurvivors()
 end)
 
--- Per-round dice roll: at every CombatRoundStarted of the host's combat, X% chance to spawn an encounter.
+-- RT rounds are 6 s and can spin several a second when the turn order breaks, so in RT the chance is per
+-- 30 s of combat instead of per round
+local RT_ROLL_INTERVAL_MS = 30000
+local lastRtRoll = 0
+
 Ext.Osiris.RegisterListener("CombatRoundStarted", 2, "after", function(combatGuid, round)
     if not modOn() or not getAutoSpawnPerRoundEnabled() then return end
     local chance = getAutoSpawnPerRoundChance()
@@ -420,31 +478,22 @@ Ext.Osiris.RegisterListener("CombatRoundStarted", 2, "after", function(combatGui
     local host = Osi.GetHostCharacter()
     if not host then return end
     if Osi.CombatGetGuidFor(host) ~= combatGuid then return end  -- only the host's combat
+    if not State.Settings.TurnBasedSwarmMode and not Pause.isPartyInFTB() then
+        local now = Ext.Utils.MonotonicTime()
+        if now - lastRtRoll < RT_ROLL_INTERVAL_MS then return end
+        lastRtRoll = now
+    end
     if math.random(1, 100) > chance then return end
-    debugPrint(string.format("[Encounters] per-round roll succeeded (chance=%d%%, round=%s) -- spawning", chance, tostring(round)))
-    Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host})
+    debugPrint(string.format("[Encounters] per-round roll hit (chance=%d%%, round=%s)", chance, tostring(round)))
+    Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host, quiet = true})
 end)
 
--- Wilderness random encounter: poll host position, accumulate distance walked, roll every 5m, only if no peaceful NPC within 30m.
+-- Wilderness encounters: poll the host's position and roll once per 20 m walked
 local WILD_TICK_MS = 10000
 local WILD_METERS_PER_ROLL = 20
-local WILD_RADIUS_M = 30
 local WILD_TELEPORT_THRESHOLD_M = 50
 local wildLastPos = nil
 local wildDistanceAccum = 0
-
-local function isInWilderness(host)
-    local nearby = Utils.getNearby(host, WILD_RADIUS_M)
-    for _, uuid in ipairs(nearby) do
-        if uuid ~= host
-                and Osi.IsPartyMember(uuid, 1) ~= 1
-                and not Utils.isCombatHelper(uuid)
-                and Osi.IsEnemy(host, uuid) == 0 then
-            return false  -- a peaceful non-party character is nearby = not wild
-        end
-    end
-    return true
-end
 
 local function wildernessTick()
     Ext.Timer.WaitFor(WILD_TICK_MS, wildernessTick)
@@ -481,11 +530,11 @@ local function wildernessTick()
     while wildDistanceAccum >= WILD_METERS_PER_ROLL do
         wildDistanceAccum = wildDistanceAccum - WILD_METERS_PER_ROLL
         local chance = getRandomEncountersInWildChance()
-        -- the wilderness check scans the level, so only look once the roll already hit
-        if chance > 0 and math.random(1, 100) <= chance and isInWilderness(host) then
-            debugPrint(string.format("[Encounters] wilderness roll succeeded (chance=%d%%) -- spawning", chance))
+        if chance > 0 and math.random(1, 100) <= chance then
+            debugPrint(string.format("[Encounters] wilderness roll hit (chance=%d%%)", chance))
             wildDistanceAccum = 0
-            Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host})
+            -- refuses near townsfolk, so this only lands out in the wild
+            Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host, quiet = true})
             return
         end
     end
