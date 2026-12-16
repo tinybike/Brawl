@@ -474,7 +474,7 @@ local function getBodyRadius(uuid)
     local radius = 0
     if entity and entity.Bound then
         for _, bound in pairs(entity.Bound.Bound.AIBounds) do
-            if bound.Radius > 0 and (radius == 0 or bound.Radius < radius) then
+            if bound.Radius > radius then
                 radius = bound.Radius
             end
         end
@@ -506,7 +506,7 @@ local function moveIntoPositionForSpell(uuid, targetUuid, spellName, bonusAction
     local startDistance = M.Osi.GetDistanceTo(uuid, targetUuid)
     debugPrint(M.Utils.getDisplayName(uuid), "got effective spell range", spellName, spellRange, startDistance)
     -- a party member in camp can still be in the city fight, don't path or jump across the map
-    if startDistance > MAX_CHASE_DISTANCE then
+    if not startDistance or startDistance > MAX_CHASE_DISTANCE then
         return onFailed("target too far")
     end
     -- can't move at all (sentinel etc)

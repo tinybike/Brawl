@@ -339,9 +339,11 @@ local function getWeightedSpells(brawler, targetUuid, preparedSpells, distanceTo
     local isConcentrating = M.Utils.isConcentrating(uuid)
     local hasLineOfSight = M.Osi.HasLineOfSight(uuid, targetUuid) == 1
     local uuids = {caster = uuid, target = targetUuid}
+    local canceled = brawler.canceledSpells or {}
+    local now = Ext.Utils.MonotonicTime()
     for _, preparedSpell in pairs(preparedSpells) do
         local spellName = preparedSpell.OriginatorPrototype
-        if not unusableNpcSpells[spellName] then
+        if not unusableNpcSpells[spellName] and (canceled[spellName] or 0) < now then
             local spell = nil
             for _, spellType in ipairs(spellTypes) do
                 spell = State.Session.SpellTable[spellType][spellName]

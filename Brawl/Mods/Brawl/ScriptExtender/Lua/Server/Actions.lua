@@ -349,21 +349,34 @@ local function useSpell(casterUuid, targetUuid, spellName, isFriendlyTarget, var
     local function onCastFailed(err)
         -- our own reaction (an AoO mostly) going off between queue and cast drops the cast. swarm retries on its own
         if tostring(err) ~= "Canceled" or retried or State.Settings.TurnBasedSwarmMode then
+            -- spells like the GWM bonus attack only work right after a crit or kill and get canceled otherwise
+            local brawler = tostring(err) == "Canceled" and M.Roster.getBrawlerByUuid(casterUuid)
+            if brawler and not spellName:find("MainHandAttack", 1, true) and not spellName:find("UnarmedAttack", 1, true) then
+                brawler.canceledSpells = brawler.canceledSpells or {}
+                brawler.canceledSpells[spellName] = Ext.Utils.MonotonicTime() + 12000
+            end
             return onFailed(err)
         end
         retried = true
         Ext.Timer.WaitFor(Constants.TIME_BETWEEN_ACTIONS, function ()
-            if not Utils.canAct(casterUuid) or Osi.IsDead(targetUuid) == 1
-                    or Osi.GetDistanceTo(casterUuid, targetUuid) > Movement.getSpellReach(casterUuid, targetUuid, spellName) then
+            local distance = Osi.GetDistanceTo(casterUuid, targetUuid)
+            if not State.Settings.ModEnabled or not Utils.canAct(casterUuid) or Osi.IsDead(targetUuid) == 1
+                    or not distance or distance > Movement.getSpellReach(casterUuid, targetUuid, spellName) then
                 return onFailed(err)
             end
             debugPrint(M.Utils.getDisplayName(casterUuid), "cast got canceled, trying once more", spellName)
             local retry = buildSpellRequest(casterUuid, spellName, targetUuid, Utils.createUuid(), isFriendlyTarget)
+            if not retry then
+                return onFailed(err)
+            end
             registerActionInProgress(casterUuid, spellName, retry.RequestGuid, onCompleted, onCastFailed)
             submitSpellRequest(retry)
         end)
     end
     local request = buildSpellRequest(casterUuid, spellName, targetUuid, Utils.createUuid(), isFriendlyTarget)
+    if not request then
+        return onFailed("no spell request")
+    end
     registerActionInProgress(casterUuid, spellName, request.RequestGuid, onCompleted, onCastFailed)
     submitSpellRequest(request)
     onSubmitted(request)

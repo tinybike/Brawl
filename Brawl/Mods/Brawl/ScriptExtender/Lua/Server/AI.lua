@@ -1,8 +1,7 @@
 local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 
--- a melee brawler in a doorway kept swinging at an ogre it could never reach. after a few misses like
--- these it leaves that target alone for a while and picks someone else
+-- after a few of these, leave the target alone for a bit (melee stuck on something it can't reach)
 local MAX_TARGET_STRIKES = 3
 local AVOID_TARGET_MS = 20000
 local STRIKE_ERRORS = {
@@ -80,6 +79,15 @@ local function actOnHostileTarget(brawler, target, bonusActionOnly, onSubmitted,
         else
             actionToTake = "Target_MainHandAttack"
         end
+        -- oozes and some summons don't have one, don't keep trying every pulse
+        local hasAttack = false
+        for _, prepared in pairs(preparedSpells) do
+            if prepared.OriginatorPrototype == actionToTake then
+                hasAttack = true
+                break
+            end
+        end
+        actionToTake = hasAttack and actionToTake or nil
         debugPrint(brawler.displayName, "no spell picked, falling back to", actionToTake)
     end
     if not actionToTake then
