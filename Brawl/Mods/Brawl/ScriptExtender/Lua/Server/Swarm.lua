@@ -885,6 +885,8 @@ local function onCombatRoundStarted(round)
         local enemyList, excludedEnemyList = getEnemyList(true)
         startSwarmTurn(enemyList, excludedEnemyList, true)
     else
+        -- items hit by spells get turn slots of their own and the swarm sat waiting on them
+        TurnOrder.pruneGroups()
         State.Session.SwarmSlots = {list = buildSwarmSlots(), cursor = 0}
         advanceSlots()
     end
@@ -1081,8 +1083,10 @@ end
 local stuckSince = {}
 local function swarmWatchdog()
     Ext.Timer.WaitFor(2000, swarmWatchdog)
-    -- nobody moves while paused or in a dialog, that's not stuck. M.Roster only exists once a level has started
-    if not M.Roster or not State.Settings.TurnBasedSwarmMode or State.Session.SwarmRun or State.isDialogHolding() or Pause.isPartyInFTB() then
+    -- nobody moves while paused or in a dialog, that's not stuck. M.Roster only exists once a level has started.
+    -- with the mod off the memo cache isn't cleared any more, every answer in here would be stale
+    if not M.Roster or not State.Settings.ModEnabled or not State.Settings.TurnBasedSwarmMode or State.Session.SwarmRun
+            or State.isDialogHolding() or Pause.isPartyInFTB() then
         stuckSince = {}
         return
     end
@@ -1183,10 +1187,32 @@ local function onFlagSet(flag)
     end
 end
 
+-- the run only resumes on ReactionInterruptUsed or a decision. a prompt that goes away some other way (reactor
+-- downed, prompt dropped) held the whole swarm forever, and the watchdog doesn't look while a run is going
+local REACTION_PROMPT_TIMEOUT = 30000
+local reactionTimeout
+
+local function clearReactionTimeout()
+    if reactionTimeout then
+        Ext.Timer.Cancel(reactionTimeout)
+        reactionTimeout = nil
+    end
+end
+
 local function onReactionInterruptActionNeeded(uuid)
     Movement.pauseTimers()
     if uuid and M.Osi.IsPartyMember(uuid, 1) == 1 then
         pauseTimers()
+        clearReactionTimeout()
+        reactionTimeout = Ext.Timer.WaitFor(REACTION_PROMPT_TIMEOUT, function ()
+            reactionTimeout = nil
+            if State.isDialogHolding() then
+                return
+            end
+            debugPrint("reaction prompt never got answered, resuming the swarm")
+            Movement.resumeTimers()
+            resumeTimers()
+        end)
     end
 end
 
@@ -1216,6 +1242,7 @@ local function onReactionInterruptUsed(uuid, isAutoTriggered)
     -- Skipping auto-triggered ones left the swarm timers paused for good (same fix RealTime got).
     Movement.resumeTimers()
     if uuid and M.Osi.IsPartyMember(uuid, 1) == 1 then
+        clearReactionTimeout()
         resumeTimers()
     end
 end
@@ -1224,6 +1251,7 @@ end
 local function onServerInterruptDecision()
     if Ext.System.ServerInterruptDecision and Ext.System.ServerInterruptDecision.Decisions then
         for _, _ in pairs(Ext.System.ServerInterruptDecision.Decisions) do
+            clearReactionTimeout()
             Movement.resumeTimers()
             return resumeTimers()
         end
