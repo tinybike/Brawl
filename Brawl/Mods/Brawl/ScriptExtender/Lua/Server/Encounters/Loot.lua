@@ -221,7 +221,7 @@ function Loot.dropEncounterPile(host, rolls)
 
     -- Broadcast notification directly. showNotification's isPlayerControllingDirectly gate fails
     -- during cinematics that release direct control.
-    Ext.ServerNet.BroadcastMessage("Notification", Ext.Json.Stringify({text = "Encounter complete!", duration = 4}))
+    Ext.ServerNet.BroadcastMessage("Brawl_Notification", Ext.Json.Stringify({text = "Encounter complete!", duration = 4}))
 
     local interval = math.max(120, 300 - (#picks * 2))
     local i = 0

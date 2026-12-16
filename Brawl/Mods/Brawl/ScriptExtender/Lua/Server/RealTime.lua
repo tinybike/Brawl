@@ -19,9 +19,9 @@ local function sendSelectCharacter(uuid, reason)
             M.Utils.getDisplayName(uuid) or tostring(uuid), tostring(userId), reason or "?"))
     end
     if userId then
-        Ext.ServerNet.PostMessageToUser(userId, "SelectCharacter", uuid)
+        Ext.ServerNet.PostMessageToUser(userId, "Brawl_SelectCharacter", uuid)
     else
-        Ext.ServerNet.BroadcastMessage("SelectCharacter", uuid)
+        Ext.ServerNet.BroadcastMessage("Brawl_SelectCharacter", uuid)
     end
 end
 
@@ -251,7 +251,7 @@ local function nextCombatRound()
             State.Session.ExpectedControlled = expected
             State.Session.ExpectedControlledExpiresAt = Ext.Utils.MonotonicTime() + 1500
         end
-        Ext.ServerNet.BroadcastMessage("NextCombatRound", "")
+        Ext.ServerNet.BroadcastMessage("Brawl_NextCombatRound", "")
         for uuid, _ in pairs(M.Roster.getBrawlers()) do
             local entity = Ext.Entity.Get(uuid)
             if entity and entity.TurnBased then
@@ -391,7 +391,7 @@ local function onCombatRoundStarted(combatGuid, round)
     if spinning and watch.fast % 10 == 3 then
         print("[Brawl] combat rounds are running away, rebuilding the turn order", combatGuid, round)
     end
-    Ext.ServerNet.BroadcastMessage("CombatRoundStarted", "")
+    Ext.ServerNet.BroadcastMessage("Brawl_CombatRoundStarted", "")
     if not M.Utils.isToT() then
         if not State.Session.CombatHelper then
             debugPrint("No combat helper yet this round")

@@ -873,11 +873,8 @@ end
 -- the last time the player touched anything, or the server asked for a selection itself
 local LastInputAt = 0
 
--- RealTime and Encounters/Loot still send these two without the prefix
-local unprefixedChannels = {SelectCharacter = true, Notification = true}
-
 local function onNetMessage(data)
-    local channel = data.Channel:match("^Brawl_(.+)") or (unprefixedChannels[data.Channel] and data.Channel)
+    local channel = data.Channel:match("^Brawl_(.+)")
     if channel == "GainedControl" then
         DirectlyControlledCharacter = data.Payload
     elseif channel == "ModEnabled" then
