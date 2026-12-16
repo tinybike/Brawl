@@ -166,7 +166,13 @@ end
 
 local function disableMod(noNotify)
     State.Settings.ModEnabled = false
+    -- our helper orbs kept the party in combat for good once nothing was left to clean them up,
+    -- and a pause left running stays forced turn based
+    Pause.releaseAll()
+    RT.Timers.cancelCombatRoundTimers()
+    TurnOrder.endStuckCombat()
     Listeners.stopListeners()
+    TurnOrder.sweepHelpers(true)
     Movement.removeAllDashSpeedBoosts()
     if Printer then Printer:Stop() end
     if not noNotify then

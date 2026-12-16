@@ -21,6 +21,10 @@ local function addBrawler(entityUuid, replaceExistingBrawler)
         else
             okToAdd = level and State.Session.Brawlers[level] ~= nil and State.Session.Brawlers[level][entityUuid] == nil and M.Utils.isAliveAndCanFight(entityUuid)
         end
+        -- lamps, crates and dropped weapons join the combat when a spell hits them
+        if M.Osi.IsCharacter(entityUuid) ~= 1 then
+            okToAdd = false
+        end
         if State.Settings.TurnBasedSwarmMode and M.Utils.isToT() and Mods.ToT.PersistentVars.Scenario and entityUuid == Mods.ToT.PersistentVars.Scenario.CombatHelper then
             okToAdd = true
         end
@@ -100,7 +104,7 @@ local function addBrawler(entityUuid, replaceExistingBrawler)
                         Utils.clearOsirisQueue(entityUuid)
                     end
                     RT.Timers.stopPulseAction(brawler)
-                    Osi.ForceTurnBasedMode(entityUuid, 1)
+                    Pause.forceFTB(entityUuid)
                     if not State.Session.Players[entityUuid] then
                         brawler.isPaused = true
                         if State.Settings.TruePause then
@@ -172,16 +176,19 @@ local function addCombatParticipantsToBrawlers()
     local combatEntity = Utils.getCombatEntity()
     if combatEntity and combatEntity.CombatState and combatEntity.CombatState.Participants then
         for _, participant in ipairs(combatEntity.CombatState.Participants) do
-            debugPrint(M.Utils.getDisplayName(participant.Uuid.EntityUuid), "adding to brawlers")
-            Osi.RequestSetSwarmGroup(participant.Uuid.EntityUuid, "")
-            addBrawler(participant.Uuid.EntityUuid)
+            local uuid = participant.Uuid.EntityUuid
+            if M.Osi.IsCharacter(uuid) == 1 then
+                debugPrint(M.Utils.getDisplayName(uuid), "adding to brawlers")
+                Osi.RequestSetSwarmGroup(uuid, "")
+                addBrawler(uuid)
+            end
         end
     end
 end
 
-local function endBrawl(level)
+local function endBrawl(level, force)
     -- Skip during pause -- IsInCombat flicker during NPC-on-NPC see-saw can otherwise tear down state mid-FTB
-    if M.Pause and M.Pause.isPartyInFTB() then
+    if not force and M.Pause and M.Pause.isPartyInFTB() then
         debugPrint("endBrawl skipped (party in FTB)", level)
         return
     end

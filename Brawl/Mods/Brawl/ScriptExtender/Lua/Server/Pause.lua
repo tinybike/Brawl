@@ -1,10 +1,28 @@
 local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 
--- who currently has true pause listeners, and which party members we set CanJoinCombat 0 on
+-- who currently has true pause listeners, which party members we set CanJoinCombat 0 on,
+-- and everyone we forced into turn based mode (so leaving the pause takes all of them back out)
 local truePaused = {}
 local noJoinCombat = {}
+local forcedFTB = {}
+local pausedCombat
 local prepareEndListener
+
+local function forceFTB(uuid)
+    Osi.ForceTurnBasedMode(uuid, 1)
+    forcedFTB[uuid] = true
+end
+
+-- whoever went down, died, or dropped off the roster during the pause is still stuck in it otherwise
+local function releaseForcedFTB()
+    for uuid in pairs(forcedFTB) do
+        if Osi.IsInForceTurnBasedMode(uuid) == 1 then
+            Osi.ForceTurnBasedMode(uuid, 0)
+        end
+    end
+    forcedFTB = {}
+end
 
 local function isLocked(entity)
     debugPrint(entity.TurnBased.CanActInCombat, entity.TurnBased.HadTurnInCombat, entity.TurnBased.IsActiveCombatTurn)
@@ -66,17 +84,16 @@ local function stopTruePause(entityUuid)
 end
 
 local function allEnterFTB()
-    if State.Settings.TurnBasedSwarmMode then
+    if State.Settings.TurnBasedSwarmMode or not State.Settings.ModEnabled then
         return
     end
-    debugPrint("allEnterFTB called")
     debugPrint("allEnterFTB")
     -- Out of combat: minimal FTB on party members, no pause machinery. Players
     -- can move around freely and the game's native FTB handles everything.
     if next(M.Roster.getBrawlers()) == nil then
         for uuid, _ in pairs(State.Session.Players) do
-            if M.Osi.IsDead(uuid) == 0 and not M.Utils.isDowned(uuid) then
-                Osi.ForceTurnBasedMode(uuid, 1)
+            if Osi.IsDead(uuid) == 0 and not Utils.isDowned(uuid) then
+                forceFTB(uuid)
             end
         end
         return
@@ -96,6 +113,7 @@ local function allEnterFTB()
         if combatGuid then
             narrativeCombatLabel = Utils.getNarrativeCombatLabel(combatGuid)
             Osi.PauseCombat(combatGuid)
+            pausedCombat = combatGuid
         end
     end
     RT.Timers.pauseCombatRoundTimers()
@@ -109,7 +127,7 @@ local function allEnterFTB()
             Commands.setAwaitingTarget(uuid, false)
         end
         if M.Osi.IsPlayer(uuid) == 0 then
-            Osi.ForceTurnBasedMode(uuid, 1)
+            forceFTB(uuid)
             if State.Settings.TruePause then
                 Pause.startTruePause(uuid)
             end
@@ -124,7 +142,7 @@ local function allEnterFTB()
             end
             Osi.SetCanJoinCombat(uuid, 0)
             noJoinCombat[uuid] = true
-            Osi.ForceTurnBasedMode(uuid, 1)
+            forceFTB(uuid)
             -- Proactively unlock so stale IsActiveCombatTurn=false from a prior midActionLock doesn't leave the character greyed-out on re-pause.
             local entity = Ext.Entity.Get(uuid)
             unlock(entity)
@@ -174,7 +192,7 @@ local function restoreCanJoinCombat()
 end
 
 local function allExitFTB()
-    if State.Settings.TurnBasedSwarmMode then
+    if State.Settings.TurnBasedSwarmMode or not State.Settings.ModEnabled then
         return
     end
     debugPrint("allExitFTB")
@@ -192,10 +210,11 @@ local function allExitFTB()
     -- Out of combat: minimal FTB exit on party members, mirroring allEnterFTB.
     if next(M.Roster.getBrawlers()) == nil then
         for uuid, _ in pairs(State.Session.Players) do
-            if M.Osi.IsDead(uuid) == 0 and not M.Utils.isDowned(uuid) then
+            if Osi.IsDead(uuid) == 0 and not Utils.isDowned(uuid) then
                 Osi.ForceTurnBasedMode(uuid, 0)
             end
         end
+        releaseForcedFTB()
         restoreCanJoinCombat()
         return
     end
@@ -285,9 +304,11 @@ local function allExitFTB()
             end
         end
     end
+    releaseForcedFTB()
     restoreCanJoinCombat()
     -- Resume underlying combat. Helper may have lost its combat (e.g. during APoCS-induced combat churn);
     -- skip in that case rather than crashing on Osi.ResumeCombat(nil).
+    pausedCombat = nil
     if State.Session.CombatHelper then
         local helperCombat = M.Osi.CombatGetGuidFor(State.Session.CombatHelper)
         if helperCombat then
@@ -553,8 +574,29 @@ local function checkTruePauseParty()
     end
 end
 
+-- the mod is being turned off: nothing would take anyone back out of the pause after this
+local function releaseAll()
+    local paused = {}
+    for uuid in pairs(truePaused) do
+        table.insert(paused, uuid)
+    end
+    for _, uuid in ipairs(paused) do
+        stopTruePause(uuid)
+    end
+    releaseForcedFTB()
+    restoreCanJoinCombat()
+    State.Session.PreExistingCastAtPause = {}
+    State.Session.FTBSelectionTrack = nil
+    if pausedCombat then
+        Osi.ResumeCombat(pausedCombat)
+        pausedCombat = nil
+    end
+end
+
 return {
     isInFTB = isInFTB,
+    forceFTB = forceFTB,
+    releaseAll = releaseAll,
     isLocked = isLocked,
     allEnterFTB = allEnterFTB,
     allExitFTB = allExitFTB,
