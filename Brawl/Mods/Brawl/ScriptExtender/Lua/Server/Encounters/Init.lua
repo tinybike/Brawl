@@ -240,8 +240,7 @@ end
 local BYSTANDER_RADIUS_M = 30
 local MAX_LIVING_SPAWNS = 20
 
--- Spawns pull in whoever is close: camp companions, story NPCs and neutral townsfolk all got dragged into
--- fights they couldn't leave. Returns why it's not safe here, or nil.
+-- spawns drag in whoever's close (camp companions, townsfolk, story NPCs). returns why not, or nil
 local function spawnBlocker(host)
     local hostEntity = Ext.Entity.Get(host)
     if not hostEntity or not hostEntity.Transform then return "No spawn point" end
@@ -258,6 +257,10 @@ local function spawnBlocker(host)
             local dx, dy, dz = pos[1] - hostPos[1], pos[2] - hostPos[2], pos[3] - hostPos[3]
             if dx*dx + dy*dy + dz*dz <= rangeSquared
                     and Osi.IsDead(uuid) == 0
+                    and Osi.IsOnStage(uuid) == 1
+                    and Osi.CanJoinCombat(uuid) == 1
+                    and Osi.CanFight(uuid) == 1
+                    and (e.Health and e.Health.MaxHp or 0) >= 10 -- rats and birds don't count
                     and Osi.IsPartyMember(uuid, 1) ~= 1
                     and not Encounters.Tracking.spawned[uuid]
                     and not Utils.isCombatHelper(uuid) then
@@ -453,7 +456,7 @@ Ext.Osiris.RegisterListener("EnteredCombat", 2, "after", function(entityGuid, co
     local host = M.Osi.GetUUID(entityGuid) or Osi.GetHostCharacter()
     -- give the enemies a moment to join, or the bystander check sees them as not in our fight yet
     Ext.Timer.WaitFor(1000, function()
-        if Osi.CombatGetGuidFor(host) ~= combatGuid then return end
+        if not modOn() or Osi.CombatGetGuidFor(host) ~= combatGuid then return end
         Encounters.spawnAtPlayer({hostileToAll = getHostileToAllEncounter(), host = host})
     end)
 end)

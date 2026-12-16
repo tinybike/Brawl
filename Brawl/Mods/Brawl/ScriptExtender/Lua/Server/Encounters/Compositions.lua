@@ -36,9 +36,8 @@ end
 
 local rawTemplates = Ext.Require("Server/Encounters/EnemyTemplates.lua") or {}
 
--- Built on first use, the game's templates aren't loaded yet when this file runs. Most of the ToT list is
--- ToT's own MOD_* templates that don't exist here, and TOT_S_* are copies of story NPCs that drag the
--- real ones (and their whole fight) into ours.
+-- built on first use since templates aren't loaded yet. lots of the ToT list doesn't exist without ToT,
+-- and TOT_S_* story copies pull the real NPCs into our fight
 local function buildIndex()
     local soe = soeLoaded()
     local byTier = {}
