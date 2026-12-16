@@ -226,7 +226,7 @@ local function spawnCombatHelper(combatGuid, isRefreshOnly)
         local x, y, z = Osi.GetPosition(playerUuid)
         local combatHelper = Osi.CreateAt(Constants.COMBAT_HELPER.templateId, x, y, z, 0, 1, "")
         if not combatHelper then
-            error("couldn't create combat helper")
+            print("[Brawl] couldn't create combat helper", combatGuid)
             return
         end
         Osi.SetTag(combatHelper, "9787450d-f34d-43bd-be88-d2bac00bb8ee") -- AI_UNPREFERRED_TARGET
@@ -256,60 +256,126 @@ local function getNewInitiativeRolls(groups)
     return newInitiativeRolls
 end
 
-local function reorderByInitiativeRoll(doNotReplicate)
-    local combatEntity = Utils.getCombatEntity()
-    if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS] then
-        local turnOrder = combatEntity.TurnOrder
-        local groups = turnOrder[Constants.TURN_GROUPS]
-        Utils.logTurnOrder("reorder before", combatEntity)
-        local newInitiativeRolls = getNewInitiativeRolls(groups)
-        local reorderedGroups = {}
-        -- keep every group, even the empty ones the game leaves behind when it merges tied groups.
-        -- the turn indices point into this list by position, dropping one sends them past the end (crash)
-        for i = 1, #groups do
-            local group = groups[i]
-            local members = {}
-            for _, member in ipairs(group.Members) do
-                table.insert(members, {Entity = member.Entity, Initiative = member.Initiative})
-            end
-            table.insert(reorderedGroups, {
-                Initiative = newInitiativeRolls[i] or group.Initiative,
-                IsPlayer = group.IsPlayer,
-                Round = group.Round,
-                Team = group.Team,
-                Members = members,
-                oldIndex = i - 1,
-            })
+local se33 = Constants.TURN_GROUPS == "CurrentGroups"
+local TURN_INDEXES = se33 and "CurrentTurnOrder" or "TurnOrderIndices"
+local TURN_NEXT_INDEXES = se33 and "NextRoundTurnOrder" or "TurnOrderIndices2"
+
+local function getMemberUuid(member)
+    return member.Entity and member.Entity.Uuid and member.Entity.Uuid.EntityUuid
+end
+
+-- every helper that ever joined leaves an empty group behind (hundreds by round 300), and items that got hit
+-- by a spell get their own groups and turns. only characters and our helpers are worth a slot
+local function isRealGroup(group)
+    for _, member in ipairs(group.Members) do
+        local uuid = getMemberUuid(member)
+        if uuid and (M.Osi.IsCharacter(uuid) == 1 or M.Utils.isCombatHelper(uuid) or State.isToTCombatHelper(uuid)) then
+            return true
         end
-        table.sort(reorderedGroups, function (a, b)
+    end
+    return false
+end
+
+local function copyGroup(group, oldIndex, initiative)
+    local members = {}
+    for _, member in ipairs(group.Members) do
+        table.insert(members, {Entity = member.Entity, Initiative = member.Initiative})
+    end
+    return {
+        Initiative = initiative or group.Initiative,
+        IsPlayer = group.IsPlayer,
+        Round = group.Round,
+        Team = group.Team,
+        Members = members,
+        oldIndex = oldIndex,
+    }
+end
+
+-- the index lists point into the groups by position. any time the groups get rewritten the indexes have to
+-- move with them: left alone they point past the end, the round ends on the spot and the counter spins.
+-- groups carry the 0-based oldIndex they came from, a split group can map one old index to several new ones
+local function remapIndexes(indexes, groups)
+    local moved = {}
+    for i, group in ipairs(groups) do
+        if group.oldIndex then
+            moved[group.oldIndex] = moved[group.oldIndex] or {}
+            table.insert(moved[group.oldIndex], i - 1)
+            group.oldIndex = nil
+        end
+    end
+    local seen, remapped = {}, {}
+    for _, idx in ipairs(indexes) do
+        for _, newIdx in ipairs(moved[idx] or {}) do
+            if not seen[newIdx] then
+                seen[newIdx] = true
+                table.insert(remapped, newIdx)
+            end
+        end
+    end
+    table.sort(remapped)
+    return remapped
+end
+
+local function pruneNextRound(turnOrder)
+    local groups = turnOrder[Constants.TURN_NEXT_GROUPS]
+    if not groups then
+        return
+    end
+    local kept = {}
+    for i = 1, #groups do
+        if isRealGroup(groups[i]) then
+            table.insert(kept, copyGroup(groups[i], i - 1))
+        end
+    end
+    if #kept < #groups then
+        local indexes = remapIndexes(turnOrder[TURN_NEXT_INDEXES], kept)
+        turnOrder[Constants.TURN_NEXT_GROUPS] = kept
+        turnOrder[TURN_NEXT_INDEXES] = indexes
+    end
+end
+
+local function rewriteGroups(sortByInitiative, doNotReplicate)
+    local combatEntity = Utils.getCombatEntity()
+    if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS]) then
+        return
+    end
+    local turnOrder = combatEntity.TurnOrder
+    local groups = turnOrder[Constants.TURN_GROUPS]
+    Utils.logTurnOrder("reorder before", combatEntity)
+    local newInitiativeRolls = sortByInitiative and getNewInitiativeRolls(groups) or {}
+    local rewritten = {}
+    for i = 1, #groups do
+        if isRealGroup(groups[i]) then
+            table.insert(rewritten, copyGroup(groups[i], i - 1, newInitiativeRolls[i]))
+        end
+    end
+    if sortByInitiative then
+        table.sort(rewritten, function (a, b)
             if a.Initiative == b.Initiative then
                 return a.oldIndex < b.oldIndex
             end
             return a.Initiative > b.Initiative
         end)
-        local newIndex = {}
-        for i, group in ipairs(reorderedGroups) do
-            newIndex[group.oldIndex] = i - 1
-            group.oldIndex = nil
-        end
-        -- whoever hasn't gone yet this round still hasn't, just at their new slot
-        local indexField = Constants.TURN_GROUPS == "CurrentGroups" and "CurrentTurnOrder" or "TurnOrderIndices"
-        local remaining = {}
-        for _, idx in ipairs(turnOrder[indexField]) do
-            if newIndex[idx] then
-                table.insert(remaining, newIndex[idx])
-            end
-        end
-        table.sort(remaining)
-        turnOrder[Constants.TURN_GROUPS] = reorderedGroups
-        turnOrder[indexField] = remaining
-        Utils.logTurnOrder("reorder after", combatEntity)
-        if not doNotReplicate then
-            combatEntity:Replicate("TurnOrder")
-        end
-        -- showAllInitiativeRolls()
-        -- showTurnOrderGroups()
     end
+    if sortByInitiative or #rewritten < #groups then
+        -- whoever hasn't gone yet this round still hasn't, just at their new slot
+        local indexes = remapIndexes(turnOrder[TURN_INDEXES], rewritten)
+        turnOrder[Constants.TURN_GROUPS] = rewritten
+        turnOrder[TURN_INDEXES] = indexes
+    end
+    pruneNextRound(turnOrder)
+    Utils.logTurnOrder("reorder after", combatEntity)
+    if not doNotReplicate then
+        combatEntity:Replicate("TurnOrder")
+    end
+end
+
+local function reorderByInitiativeRoll(doNotReplicate)
+    rewriteGroups(true, doNotReplicate)
+end
+
+local function pruneGroups(doNotReplicate)
+    rewriteGroups(false, doNotReplicate)
 end
 
 -- Bump party initiative just above the highest enemy roll.  Every char marked isControllingDirectly (any user's selection) gets target+1, all other
@@ -369,20 +435,19 @@ end
 -- so the re-selection on round start doesn't jerk the screen around
 -- (then reorder every time GainedControl happens)
 -- split into single-member groups
-local function reorderPlayersByControl(reorderedGroups, group, isDirectlyControlled)
+local function reorderPlayersByControl(reorderedGroups, group, oldIndex, isDirectlyControlled)
     for _, member in ipairs(group.Members) do
-        if member.Entity and member.Entity and member.Entity.Uuid then
-            local uuid = member.Entity.Uuid.EntityUuid
-            if uuid and State.isPlayerControllingDirectly(uuid) == isDirectlyControlled then
-                local initiative = getInitiativeRoll(uuid)
-                table.insert(reorderedGroups, {
-                    Initiative = initiative,
-                    IsPlayer = group.IsPlayer,
-                    Round = group.Round,
-                    Team = group.Team,
-                    Members = {{Entity = member.Entity, Initiative = initiative}},
-                })
-            end
+        local uuid = getMemberUuid(member)
+        if uuid and State.isPlayerControllingDirectly(uuid) == isDirectlyControlled then
+            local initiative = getInitiativeRoll(uuid)
+            table.insert(reorderedGroups, {
+                Initiative = initiative,
+                IsPlayer = group.IsPlayer,
+                Round = group.Round,
+                Team = group.Team,
+                Members = {{Entity = member.Entity, Initiative = initiative}},
+                oldIndex = oldIndex,
+            })
         end
     end
 end
@@ -417,51 +482,68 @@ end
 local function setTurnActive(uuid)
     local combatEntity = Utils.getCombatEntity()
     if combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS] then
+        local turnOrder = combatEntity.TurnOrder
         local groupSpecial = nil
         local groupsPlayers = {}
         local groupsEnemies = {}
-        for _, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
+        for i, group in ipairs(turnOrder[Constants.TURN_GROUPS]) do
             if isInGroup(group, uuid) then
-                groupSpecial = group
+                groupSpecial = copyGroup(group, i - 1)
+            elseif group.IsPlayer then
+                reorderPlayersByControl(groupsPlayers, group, i - 1, true)
+                reorderPlayersByControl(groupsPlayers, group, i - 1, false)
             else
-                if group.IsPlayer then
-                    reorderPlayersByControl(groupsPlayers, group, true)
-                    reorderPlayersByControl(groupsPlayers, group, false)
-                else
-                    table.insert(groupsEnemies, group)
-                end
+                table.insert(groupsEnemies, copyGroup(group, i - 1))
             end
         end
         if groupSpecial then
             Utils.logTurnOrder("setTurnActive before", combatEntity)
-            combatEntity.TurnOrder[Constants.TURN_GROUPS][1] = groupSpecial
-            local numPlayerGroups = #groupsPlayers
-            for i = 1, numPlayerGroups do
-                combatEntity.TurnOrder[Constants.TURN_GROUPS][1 + i] = groupsPlayers[i]
+            local groups = {groupSpecial}
+            for _, group in ipairs(groupsPlayers) do
+                table.insert(groups, group)
             end
-            for i = 1, #groupsEnemies do
-                combatEntity.TurnOrder[Constants.TURN_GROUPS][1 + i + numPlayerGroups] = groupsEnemies[i]
+            for _, group in ipairs(groupsEnemies) do
+                table.insert(groups, group)
             end
+            local indexes = remapIndexes(turnOrder[TURN_INDEXES], groups)
+            turnOrder[Constants.TURN_GROUPS] = groups
+            turnOrder[TURN_INDEXES] = indexes
             Utils.logTurnOrder("setTurnActive after", combatEntity)
             combatEntity:Replicate("TurnOrder")
         end
     end
 end
 
--- Rebuild TurnOrder[Constants.TURN_GROUPS] from Session.Players (controlled first), splitting the consolidated party group into single-member groups so the controlled
--- character occupies the first slot. Existing enemy groups are preserved verbatim after the player block.  After the Replicate, a refresher combat
--- helper is spawned so the topbar re-sorts.
-local function setPlayerTurnsActive()
+-- Rebuild TurnOrder[Constants.TURN_GROUPS] from the party (controlled first), one single-member group each, so the controlled
+-- character occupies the first slot. Enemy groups are dropped. If that changed what the topbar shows, a refresher combat
+-- helper is spawned after the Replicate so it re-sorts.
+-- skipTurn: party members whose turn this round shouldn't start (downed ones between death saves).
+-- holdAll: put every party member who can act back in the index list, for when the round counter ran away
+local function setPlayerTurnsActive(skipTurn, holdAll)
     local combatEntity = Utils.getCombatEntity()
     if not (combatEntity and combatEntity.TurnOrder and combatEntity.TurnOrder[Constants.TURN_GROUPS]) then
         return
     end
+    local turnOrder = combatEntity.TurnOrder
+    local combatGuid = combatEntity.CombatState.MyGuid
     local round, team
-    for _, group in ipairs(combatEntity.TurnOrder[Constants.TURN_GROUPS]) do
-        if group.IsPlayer then
+    local oldIndexOf = {}
+    local oldLayout = {}
+    for i, group in ipairs(turnOrder[Constants.TURN_GROUPS]) do
+        if group.IsPlayer and not round then
             round = group.Round
             team = group.Team
-            break
+        end
+        local names = {}
+        for _, member in ipairs(group.Members) do
+            local uuid = getMemberUuid(member)
+            if uuid and State.Session.Players[uuid] then
+                oldIndexOf[uuid] = oldIndexOf[uuid] or i - 1
+                table.insert(names, uuid)
+            end
+        end
+        if #names > 0 then
+            table.insert(oldLayout, table.concat(names, ","))
         end
     end
     -- Collect all directly-controlled chars (in MP each user has their own).
@@ -490,10 +572,16 @@ local function setPlayerTurnsActive()
             table.insert(otherUuids, uuid)
         end
     end
+    -- keep the rest where the game had them, so an unchanged party doesn't look changed below
+    table.sort(otherUuids, function (a, b)
+        return (oldIndexOf[a] or math.huge) < (oldIndexOf[b] or math.huge)
+    end)
     local groupsPlayers = {}
+    local groupUuids = {}
     local function addGroup(uuid)
         local entity = Ext.Entity.Get(uuid)
-        if entity then
+        -- party members in camp or another fight don't belong in this turn order
+        if entity and (oldIndexOf[uuid] or M.Osi.CombatGetGuidFor(uuid) == combatGuid) then
             local initiative = getInitiativeRoll(uuid)
             table.insert(groupsPlayers, {
                 Initiative = initiative,
@@ -501,7 +589,9 @@ local function setPlayerTurnsActive()
                 Round = round,
                 Team = team,
                 Members = {{Entity = entity, Initiative = initiative}},
+                oldIndex = oldIndexOf[uuid],
             })
+            table.insert(groupUuids, uuid)
         end
     end
     for _, uuid in ipairs(controlledList) do
@@ -510,12 +600,59 @@ local function setPlayerTurnsActive()
     for _, uuid in ipairs(otherUuids) do
         addGroup(uuid)
     end
+    if #groupsPlayers == 0 then
+        return
+    end
+    local indexes = remapIndexes(turnOrder[TURN_INDEXES], groupsPlayers)
+    -- the round lasts as long as somebody in the index list is still taking their turn. if that's only someone
+    -- asleep or downed, the game ends their turn the frame it starts and the next round begins right away
+    local listed = {}
+    for _, idx in ipairs(indexes) do
+        listed[idx] = true
+    end
+    if holdAll then
+        for i, uuid in ipairs(groupUuids) do
+            if Utils.canAct(uuid) then
+                listed[i - 1] = true
+            end
+        end
+    end
+    local holder
+    for i, uuid in ipairs(groupUuids) do
+        if listed[i - 1] and not (skipTurn and skipTurn[uuid]) and Utils.canAct(uuid) then
+            holder = true
+            break
+        end
+    end
+    if not holder then
+        for i, uuid in ipairs(groupUuids) do
+            if Utils.canAct(uuid) and not (skipTurn and skipTurn[uuid]) then
+                listed[i - 1] = true
+                holder = true
+                break
+            end
+        end
+    end
+    indexes = {}
+    for i, uuid in ipairs(groupUuids) do
+        -- with nobody else standing, skipping would just spin the rounds, let them roll as usual
+        if listed[i - 1] and not (holder and skipTurn and skipTurn[uuid]) then
+            table.insert(indexes, i - 1)
+        end
+    end
     -- Whole-table assignment: replaces Groups with EXACTLY the player single-member groups, no enemies, no duplicate ghost entries.
     -- (Per-index writes leave behind duplicate-player ghosts in the slots originally held by enemies - see prior memory.)
     Utils.logTurnOrder("setPlayerTurnsActive before", combatEntity)
-    combatEntity.TurnOrder[Constants.TURN_GROUPS] = groupsPlayers
+    turnOrder[Constants.TURN_GROUPS] = groupsPlayers
+    turnOrder[TURN_INDEXES] = indexes
     Utils.logTurnOrder("setPlayerTurnsActive after", combatEntity)
-    local uuid = combatEntity.CombatState.MyGuid
+    -- the refresher only exists to make the topbar re-sort. one per round added a dead group per round, so
+    -- only spawn it when the party's slots actually changed
+    if table.concat(oldLayout, "|") == table.concat(groupUuids, "|") then
+        combatEntity:Replicate("TurnOrder")
+        return
+    end
+    local uuid = combatGuid
     if State.Session.TurnOrderListener[uuid] then
         Ext.Entity.Unsubscribe(State.Session.TurnOrderListener[uuid])
         State.Session.TurnOrderListener[uuid] = nil
@@ -550,22 +687,35 @@ local function setPlayerTurnsActive()
     combatEntity:Replicate("TurnOrder")
 end
 
+local endStuckCombat
+
 -- Helpers are real CreateAt characters, so any that existed when the game saved come back on load and
 -- nothing tracks them anymore. Delete the untracked ones. If we have no combat helper and one of them is
 -- still fighting (saved mid-combat), adopt it instead of making the fight spawn another.
-local function sweepHelpers()
+-- dropAll (turning the mod off): delete every one of ours, tracked or not, the party stays in combat with them otherwise
+local function sweepHelpers(dropAll)
     local templateId = Constants.COMBAT_HELPER.templateId
     local keep = {}
-    if State.Session.CombatHelper then
-        keep[State.Session.CombatHelper] = true
-    end
     local totHelper = State.getToTCombatHelper()
     if totHelper then
         keep[string.sub(totHelper, -36)] = true
     end
-    for _, refreshers in pairs(State.Session.RefresherCombatHelper) do
-        for _, refresherUuid in ipairs(refreshers) do
-            keep[refresherUuid] = true
+    if dropAll then
+        -- the scan below deletes them, they all carry the tag
+        for _, handle in pairs(State.Session.TurnOrderListener) do
+            Ext.Entity.Unsubscribe(handle)
+        end
+        State.Session.TurnOrderListener = {}
+        State.Session.RefresherCombatHelper = {}
+        State.Session.CombatHelper = nil
+    else
+        if State.Session.CombatHelper then
+            keep[State.Session.CombatHelper] = true
+        end
+        for _, refreshers in pairs(State.Session.RefresherCombatHelper) do
+            for _, refresherUuid in ipairs(refreshers) do
+                keep[refresherUuid] = true
+            end
         end
     end
     -- The helper template is an item (the Netherbrain orb), so they never showed up in a character scan and
@@ -589,7 +739,7 @@ local function sweepHelpers()
             local uuid = ot == templateId and entity.Uuid and entity.Uuid.EntityUuid
             local level = uuid and entity.Level and entity.Level.LevelName or ""
             if uuid and not keep[uuid] and level:sub(1, 4) ~= "END_" and Osi.IsTagged(uuid, Constants.AI_UNPREFERRED_TARGET) == 1 then
-                if not State.Session.CombatHelper and entity.IsInCombat and stillFighting(uuid) then
+                if not dropAll and not State.Session.CombatHelper and entity.IsInCombat and stillFighting(uuid) then
                     State.Session.CombatHelper = uuid
                 else
                     Utils.remove(uuid)
@@ -601,7 +751,98 @@ local function sweepHelpers()
     if removed > 0 then
         debugPrint("sweepHelpers removed", removed)
     end
+    -- runs on level start and when the mod gets turned on, the two other places a stuck fight shows up
+    if not dropAll then
+        endStuckCombat()
+    end
 end
+
+local STUCK_COMBAT_RANGE = 60
+
+local function isOurHelper(uuid)
+    if M.Utils.isCombatHelper(uuid) then
+        return true
+    end
+    local template = Osi.GetTemplate(uuid)
+    return template ~= nil and string.sub(template, -36) == Constants.COMBAT_HELPER.templateId
+        and Osi.IsTagged(uuid, Constants.AI_UNPREFERRED_TARGET) == 1
+end
+
+local function isNearParty(uuid)
+    for playerUuid in pairs(State.Session.Players or {}) do
+        local distance = Osi.GetDistanceTo(playerUuid, uuid)
+        if distance and distance < STUCK_COMBAT_RANGE then
+            return true
+        end
+    end
+    return false
+end
+
+-- A brawl nobody can finish: none of the hostiles left in it are alive, awake and anywhere near the party.
+-- Story NPCs pulled in from across the map or knocked out for good kept these going forever, and the fight
+-- only ever ended off the last enemy's Died. Only touches fights one of our helpers is in.
+-- Plain Osi here, this also runs with the mod off when the memo cache doesn't get cleared
+local function isStuckCombat(combatGuid)
+    if not combatGuid or Utils.getNarrativeCombatLabel(combatGuid) then
+        return false
+    end
+    local host = Osi.GetHostCharacter()
+    local ours = false
+    for _, row in ipairs(Osi.DB_Is_InCombat:Get(nil, combatGuid) or {}) do
+        local uuid = string.sub(row[1], -36)
+        if isOurHelper(uuid) then
+            ours = true
+        elseif Osi.IsCharacter(uuid) == 1 and Osi.IsDead(uuid) == 0 and Osi.IsEnemy(host, uuid) == 1
+                and (Osi.GetHitpoints(uuid) or 0) > 0 and Osi.CanFight(uuid) == 1 and Osi.IsOnStage(uuid) == 1
+                and Osi.HasActiveStatus(uuid, "FORCE_KNOCKED_OUT_PERMANENTLY") == 0 and isNearParty(uuid) then
+            return false
+        end
+    end
+    return ours
+end
+
+-- the host isn't always in it, F11 right after a fight left two companions alone in combat with the helpers
+local function findStuckCombat()
+    for uuid in pairs(State.Session.Players or {}) do
+        local combatGuid = Osi.CombatGetGuidFor(uuid)
+        if isStuckCombat(combatGuid) then
+            return combatGuid
+        end
+    end
+end
+
+endStuckCombat = function (combatGuid)
+    combatGuid = combatGuid or findStuckCombat()
+    if not combatGuid then
+        return false
+    end
+    print("[Brawl] no enemies left that can be reached, ending the fight", combatGuid)
+    local level = Osi.GetRegion(Osi.GetHostCharacter())
+    if level then
+        Roster.endBrawl(level, true)
+    end
+    sweepHelpers(true)
+    Osi.EndCombat(combatGuid)
+    return true
+end
+
+-- slow check while fighting, a stuck fight has to look stuck twice in a row so one still joining isn't cut short
+local stuckCombatSeen
+local function stuckCombatWatch()
+    Ext.Timer.WaitFor(10000, stuckCombatWatch)
+    if not M.Roster or not State.Settings.ModEnabled or State.isDialogHolding() or Pause.isPartyInFTB() then
+        stuckCombatSeen = nil
+        return
+    end
+    local combatGuid = findStuckCombat()
+    if combatGuid and combatGuid == stuckCombatSeen then
+        stuckCombatSeen = nil
+        endStuckCombat(combatGuid)
+    else
+        stuckCombatSeen = combatGuid
+    end
+end
+Ext.Timer.WaitFor(10000, stuckCombatWatch)
 
 local function dumpTurnOrderState(label)
     print("[ROUND_DEBUG] ===== " .. tostring(label) .. " =====")
@@ -662,6 +903,7 @@ return {
     getCurrentCombatRound = getCurrentCombatRound,
     spawnCombatHelper = spawnCombatHelper,
     reorderByInitiativeRoll = reorderByInitiativeRoll,
+    pruneGroups = pruneGroups,
     bumpDirectlyControlledInitiativeRolls = bumpDirectlyControlledInitiativeRolls,
     bumpInitiativeRolls = bumpInitiativeRolls,
     bumpInitiativeRollsFor = bumpInitiativeRollsFor,
@@ -669,5 +911,6 @@ return {
     setTurnActive = setTurnActive,
     setPlayerTurnsActive = setPlayerTurnsActive,
     sweepHelpers = sweepHelpers,
+    endStuckCombat = endStuckCombat,
     dumpTurnOrderState = dumpTurnOrderState,
 }

@@ -280,10 +280,15 @@ local function startCombatRoundTimer(combatGuid)
     -- end
     debugPrint("startCombatRoundTimer", combatGuid, getCombatRoundDuration())
     cancelCombatRoundTimer(combatGuid)
+    -- the entry stays set while the round is still ours to end, onCombatRoundStarted reads that
     if not Utils.isToT() then
-        State.Session.CombatRoundTimer[combatGuid] = Ext.Timer.WaitFor(getCombatRoundDuration(), nextCombatRound)
+        State.Session.CombatRoundTimer[combatGuid] = Ext.Timer.WaitFor(getCombatRoundDuration(), function ()
+            State.Session.CombatRoundTimer[combatGuid] = nil
+            nextCombatRound()
+        end)
     else
         State.Session.CombatRoundTimer[combatGuid] = Ext.Timer.WaitFor(getCombatRoundDuration(), function ()
+            State.Session.CombatRoundTimer[combatGuid] = nil
             nextCombatRound()
             if Mods.ToT.PersistentVars.Scenario and Mods.ToT.PersistentVars.Scenario.Round < #Mods.ToT.PersistentVars.Scenario.Timeline then
                 debugPrint("ToT advancing scenario", Mods.ToT.PersistentVars.Scenario.Round, #Mods.ToT.PersistentVars.Scenario.Timeline)
@@ -293,9 +298,15 @@ local function startCombatRoundTimer(combatGuid)
     end
 end
 
+-- a helper with nobody alive to fight started a fresh combat right after the last enemy died
+local function isLiveEnemy(uuid)
+    return M.Osi.IsPlayer(uuid) == 0 and M.Osi.IsCharacter(uuid) == 1 and not M.Utils.isCombatHelper(uuid)
+        and M.Utils.isPugnacious(uuid) and M.Utils.isAliveAndCanFight(uuid)
+end
+
 local function hasEnemyBrawlers()
-    for uuid, brawler in pairs(M.Roster.getBrawlers()) do
-        if M.Osi.IsPlayer(uuid) == 0 and M.Utils.isPugnacious(uuid) then
+    for uuid in pairs(M.Roster.getBrawlers()) do
+        if isLiveEnemy(uuid) then
             return true
         end
     end
@@ -353,12 +364,33 @@ local function onAPoCSCameraReady()
     end
 end
 
+-- {[combatGuid] = {time = ms, fast = n}}, to catch the round counter running away
+local roundWatch = {}
+local downedRounds = {}
+local DEATH_SAVE_ROUNDS = 3
+
 local function onCombatRoundStarted(combatGuid, round)
     if Pause.isPartyInFTB() then
         print("party is in FTB, pausing underlying combat", combatGuid, round)
         return Osi.PauseCombat(combatGuid)
     end
     dumpInitsForLog("RT.onCombatRoundStarted START round=" .. tostring(round))
+    -- our timer still running means the game ended the last round by itself (whoever held it couldn't act).
+    -- the round stays on our timer: don't restart it, and don't count this one for status durations or death saves
+    local early = State.Session.CombatRoundTimer[combatGuid] ~= nil
+    local now = Ext.Utils.MonotonicTime()
+    local watch = roundWatch[combatGuid] or {fast = 0}
+    roundWatch[combatGuid] = watch
+    if watch.time and now - watch.time < getCombatRoundDuration()/2 then
+        watch.fast = watch.fast + 1
+    else
+        watch.fast = 0
+    end
+    watch.time = now
+    local spinning = watch.fast >= 3
+    if spinning and watch.fast % 10 == 3 then
+        print("[Brawl] combat rounds are running away, rebuilding the turn order", combatGuid, round)
+    end
     Ext.ServerNet.BroadcastMessage("CombatRoundStarted", "")
     if not M.Utils.isToT() then
         if not State.Session.CombatHelper then
@@ -389,7 +421,9 @@ local function onCombatRoundStarted(combatGuid, round)
             entity:Replicate("TurnBased")
         end
     end
-    startCombatRoundTimer(combatGuid)
+    if not early then
+        startCombatRoundTimer(combatGuid)
+    end
     -- APoCS at round 1: wait for client camera-ready signal (or 5s safety) before firing pause.
     -- APoCSScheduled stays true after firing; cleared only by onCombatEnded so combat-GUID flicker doesn't re-fire.
     if State.Settings.AutoPauseOnCombatStart and round == 1 and not State.Session.APoCSScheduled then
@@ -408,20 +442,45 @@ local function onCombatRoundStarted(combatGuid, round)
             end
         end)
     end
+    -- death saves roll when a downed character's turn starts, and in real time that's every round: downed to dead
+    -- in under 20 s with nobody touching them. only let their turn start every few rounds, slower while help is coming.
+    -- nothing is stored on the character, so with the mod gone they just roll like normal again
+    local skipTurn = {}
+    for uuid, player in pairs(State.Session.Players) do
+        if M.Utils.isDowned(uuid) then
+            local count = (downedRounds[uuid] or 0) + (early and 0 or 1)
+            downedRounds[uuid] = count
+            if early or count % (player.isBeingHelped and DEATH_SAVE_ROUNDS*2 or DEATH_SAVE_ROUNDS) ~= 0 then
+                skipTurn[uuid] = true
+            end
+        else
+            downedRounds[uuid] = nil
+        end
+    end
     -- Re-mangle TurnOrder.Groups to maintain the persistent-active-turns state and keep the currently-controlled character at the front of the topbar
     TurnOrder.setPartyInitiativeRollToMean()
     TurnOrder.bumpDirectlyControlledInitiativeRolls()
     TurnOrder.reorderByInitiativeRoll(true)
-    TurnOrder.setPlayerTurnsActive()
+    TurnOrder.setPlayerTurnsActive(skipTurn, spinning)
     dumpInitsForLog("RT.onCombatRoundStarted POST-bump round=" .. tostring(round))
     -- Engine doesn't fire TurnStarted on enemies in RT mode, so any status whose tick-source is an enemy never ticks. Manually decrement
     -- CurrentLifeTime by one round's worth on each such status. See Spells.tickStatusDurations for the full target/caster/TWS matrix.
-    Spells.tickStatusDurations()
+    if not early then
+        Spells.tickStatusDurations()
+    end
+end
+
+local function onDownedChanged(uuid, isDowned)
+    if isDowned == 1 then
+        downedRounds[uuid] = 0
+    end
 end
 
 local function onCombatEnded(combatGuid)
     cancelCombatRoundTimer(combatGuid)
     TurnOrder.stopListeners(combatGuid)
+    roundWatch[combatGuid] = nil
+    downedRounds = {}
     -- Defer stopping pulse actions + endBrawls together: the game may fire CombatEnded spuriously (e.g. during NPC-vs-NPC fights).
     -- If isInCombat is still true after the delay, the fight is ongoing and we leave pulses alone.
     Ext.Timer.WaitFor(1500, function()
@@ -462,7 +521,7 @@ local function onEnteredCombat(uuid)
     end
     State.uncapMovementDistance(uuid)
     -- Deferred combat helper spawn: if this is the first enemy entering combat and we haven't initialized yet, do it now
-    if not State.Session.CombatHelper and M.Osi.IsPlayer(uuid) == 0 and M.Utils.isPugnacious(uuid) then
+    if not State.Session.CombatHelper and isLiveEnemy(uuid) then
         local combatGuid = M.Osi.CombatGetGuidFor(uuid)
         if combatGuid then
             initializeCombat(combatGuid)
@@ -626,10 +685,32 @@ local function onFlagSet(flag)
     end
 end
 
+-- a prompt can go away without ReactionInterruptUsed (reactor downed, prompt dropped), don't wait on it forever
+local REACTION_PROMPT_TIMEOUT = 30000
+local reactionTimeout
+
+local function clearReactionTimeout()
+    if reactionTimeout then
+        Ext.Timer.Cancel(reactionTimeout)
+        reactionTimeout = nil
+    end
+end
+
 local function onReactionInterruptActionNeeded(uuid)
     Movement.pauseTimers()
     if uuid and M.Osi.IsPartyMember(uuid, 1) == 1 then
         pauseCombatRoundTimers()
+        clearReactionTimeout()
+        reactionTimeout = Ext.Timer.WaitFor(REACTION_PROMPT_TIMEOUT, function ()
+            reactionTimeout = nil
+            -- those paused the same timers and resume them themselves
+            if Pause.isPartyInFTB() or State.isDialogHolding() then
+                return
+            end
+            debugPrint("reaction prompt never got answered, resuming")
+            Movement.resumeTimers()
+            resumeCombatRoundTimers()
+        end)
     end
 end
 
@@ -642,6 +723,7 @@ local function onReactionInterruptUsed(uuid, isAutoTriggered)
     -- aren't set up by nextCombatRound's mutations). Bisected 2026-05-04.
     Movement.resumeTimers()
     if uuid and M.Osi.IsPartyMember(uuid, 1) == 1 then
+        clearReactionTimeout()
         resumeCombatRoundTimers()
     end
 end
@@ -651,6 +733,7 @@ local function onServerInterruptDecision()
     Movement.resumeTimers()
     if Ext.System.ServerInterruptDecision and Ext.System.ServerInterruptDecision.Decisions then
         for _, _ in pairs(Ext.System.ServerInterruptDecision.Decisions) do
+            clearReactionTimeout()
             resumeCombatRoundTimers()
             return
         end
@@ -758,6 +841,7 @@ return {
         onDialogStarted = onDialogStarted,
         onDialogEnded = onDialogEnded,
         onDied = onDied,
+        onDownedChanged = onDownedChanged,
         onTeleportedToCamp = onTeleportedToCamp,
         onFlagSet = onFlagSet,
         onReactionInterruptActionNeeded = onReactionInterruptActionNeeded,
