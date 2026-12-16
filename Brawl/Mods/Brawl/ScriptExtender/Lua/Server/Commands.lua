@@ -1,15 +1,16 @@
 local debugPrint = Utils.debugPrint
 local debugDump = Utils.debugDump
 
-local function modStatusMessage(message)
+local function modStatusMessage(message, duration)
     Osi.QuestMessageHide("ModStatusMessage")
     if State.Session.ModStatusMessageTimer ~= nil then
         Ext.Timer.Cancel(State.Session.ModStatusMessageTimer)
-        State.Session.ModStatusMessageTimer = nil
     end
-    Ext.Timer.WaitFor(50, function ()
+    -- one handle for both steps, so a quick second message cancels whichever part of the first is pending
+    State.Session.ModStatusMessageTimer = Ext.Timer.WaitFor(50, function ()
         Osi.QuestMessageShow("ModStatusMessage", message)
-        State.Session.ModStatusMessageTimer = Ext.Timer.WaitFor(Constants.MOD_STATUS_MESSAGE_DURATION, function ()
+        State.Session.ModStatusMessageTimer = Ext.Timer.WaitFor(duration or Constants.MOD_STATUS_MESSAGE_DURATION, function ()
+            State.Session.ModStatusMessageTimer = nil
             Osi.QuestMessageHide("ModStatusMessage")
         end)
     end)
@@ -18,7 +19,7 @@ end
 local function setAwaitingTarget(uuid, awaitingTarget)
     if uuid ~= nil then
         State.Session.AwaitingTarget[uuid] = awaitingTarget
-        Ext.ServerNet.PostMessageToClient(uuid, "AwaitingTarget", awaitingTarget and "1" or "0")
+        Ext.ServerNet.PostMessageToClient(uuid, "Brawl_AwaitingTarget", awaitingTarget and "1" or "0")
     end
 end
 
@@ -548,20 +549,28 @@ local function onOnMe(data)
                     if brawler then
                         brawler.lockedOnTarget = false
                     end
-                    -- onCompleted: stop the (suppressed, mid-cycle) pulse timer and restart it with delay 0, so the AI doesn't sit idle waiting
-                    -- for the next periodic tick.  finishMovement clears ActiveMovements[eventUuid] first, so the restarted pulse's suppression
-                    -- check falls through and AI.act runs.  Re-phases the periodic cadence to the arrival moment.
+                    -- the move often ends early (the game stops it a step or two in), which used to hand the companion straight
+                    -- back to the AI. Keep sending it until it's actually close or the time's up, then restart its pulse right away
                     local companionUuid = uuid
-                    local eventUuid = Movement.moveToTargetUuid(uuid, player.uuid, true, function ()
+                    local giveUpAt = Ext.Utils.MonotonicTime() + Constants.ON_ME_HOLD_TIME
+                    local function regroup()
+                        local eventUuid = Movement.moveToTargetUuid(companionUuid, player.uuid, true, function ()
+                            local b = M.Roster.getBrawlerByUuid(companionUuid)
+                            if Osi.GetDistanceTo(companionUuid, player.uuid) > Constants.ON_ME_ARRIVED_DISTANCE
+                                    and Ext.Utils.MonotonicTime() < giveUpAt and M.Utils.isAliveAndCanFight(companionUuid) then
+                                return regroup()
+                            end
+                            if b then
+                                RT.Timers.stopPulseAction(b)
+                                RT.Timers.startPulseAction(b, 0)
+                            end
+                        end)
                         local b = M.Roster.getBrawlerByUuid(companionUuid)
-                        if b then
-                            RT.Timers.stopPulseAction(b)
-                            RT.Timers.startPulseAction(b, 0)
+                        if b and eventUuid then
+                            b.suppressPulseEventUuid = eventUuid
                         end
-                    end)
-                    if brawler and eventUuid then
-                        brawler.suppressPulseEventUuid = eventUuid
                     end
+                    regroup()
                 end
             end
         end
@@ -642,15 +651,16 @@ local function onChangeTactics(data)
     modStatusMessage(State.Settings.CompanionTactics .. " Tactics")
 end
 
+-- session only on purpose: a stray F11 used to switch Brawl off for good. The MCM checkbox is the lasting switch
 local function onModToggle(data)
     if not isHostUser(data.UserID) then
         return
     end
     local enabled = not State.Settings.ModEnabled
-    if MCM then
-        MCM.Set("mod_enabled", enabled)
-    end
     setModEnabled(enabled)
+    if not enabled then
+        modStatusMessage("Brawl Disabled until the next load", 4000)
+    end
 end
 
 local function onCompanionAIToggle(data)
@@ -774,7 +784,7 @@ local function postLoadoutsToUser(userId)
         sharedCampChestAccess = Loadouts.getSharedCampChestAccess(),
         isHost = isHostUser(userId),
     }
-    Ext.ServerNet.PostMessageToUser(userId, "Loadouts", Ext.Json.Stringify(payload))
+    Ext.ServerNet.PostMessageToUser(userId, "Brawl_Loadouts", Ext.Json.Stringify(payload))
 end
 
 local function onRequestLoadouts(data)
@@ -862,15 +872,8 @@ end
 local function onMCMHitpointsMultiplier(value)
     State.Settings.HitpointsMultiplier = value
     State.setupPartyMembersHitpoints()
-    local level = M.Osi.GetRegion(M.Osi.GetHostCharacter())
-    if State.Session.Brawlers then
-        local brawlersInLevel = State.Session.Brawlers[level]
-        if brawlersInLevel then
-            for brawlerUuid, brawler in pairs(brawlersInLevel) do
-                State.revertHitpoints(brawlerUuid)
-                State.modifyHitpoints(brawlerUuid)
-            end
-        end
+    for brawlerUuid, _ in pairs(M.Roster.getBrawlers()) do
+        State.refreshHitpoints(brawlerUuid)
     end
 end
 
@@ -891,7 +894,7 @@ end
 
 local function onMCMMaxPartySize(maxPartySize)
     State.Settings.MaxPartySize = maxPartySize
-    State.setMaxPartySize()
+    State.setMaxPartySize(true)
 end
 
 local function onMCMTurnBasedSwarmMode(value)
@@ -913,10 +916,13 @@ local function onMCMTurnBasedSwarmMode(value)
         Swarm.resetChunkState()
         modStatusMessage("Swarm Mode")
     else
-        State.uncapMovementDistances()
-        State.disableDynamicCombatCamera()
-        disableMod(true)
-        enableMod(true)
+        -- restart so RT picks the fight up, but leave a switched off mod off
+        if State.Settings.ModEnabled then
+            State.uncapMovementDistances()
+            State.disableDynamicCombatCamera()
+            disableMod(true)
+            enableMod(true)
+        end
         modStatusMessage("Real-Time Mode")
     end
 end
@@ -935,91 +941,26 @@ end
 local function onMCMExcludeEnemyTiers(excludeEnemyTier)
     State.Settings.ExcludeEnemyTiers = (excludeEnemyTier ~= "") and excludeEnemyTier or nil
     State.Session.ExcludeEnemyTierIndex = M.Utils.getTierIndex(excludeEnemyTier)
+    -- isExcludedEnemyTier is memoized
+    M.clear()
 end
 
--- TEMP DEBUG: dump state of ALL brawlers for grey-out / stuck-enemy investigation
-local function dumpBrawlerState(uuid, label)
-    local name = M.Utils.getDisplayName(uuid)
-    local entity = Ext.Entity.Get(uuid)
-    if not entity then
-        print("[DebugDump]", label, name, "no entity")
+-- brawlers keep the interval they got when they joined, so scale theirs and restart the pulses on the new beat
+local function onMCMActionInterval(value)
+    local oldValue = State.Settings.ActionInterval
+    State.Settings.ActionInterval = value
+    if value == oldValue or oldValue <= 0 then
         return
     end
-    local combatGuid = M.Osi.CombatGetGuidFor(uuid) or "<nil>"
-    print("[DebugDump] === " .. label .. " " .. name .. " (" .. uuid .. ") combatGuid=" .. tostring(combatGuid) .. " ===")
-    print(string.format("[DebugDump]   IsInCombat=%s IsInFTB=%s CanAct=%s",
-        tostring(M.Osi.IsInCombat(uuid)), tostring(M.Osi.IsInForceTurnBasedMode(uuid)),
-        tostring(M.Utils.canAct(uuid))))
-    if entity.TurnBased then
-        local tb = entity.TurnBased
-        print(string.format("[DebugDump]   TurnBased: IsActive=%s ReqEnd=%s HadTurn=%s TurnDone=%s CanActInCombat=%s",
-            tostring(tb.IsActiveCombatTurn), tostring(tb.RequestedEndTurn),
-            tostring(tb.HadTurnInCombat), tostring(tb.TurnActionsCompleted),
-            tostring(tb.CanActInCombat)))
-    end
-    local castComp = entity.SpellCastIsCasting
-    if castComp then
-        local hasCast = castComp.Cast and true or false
-        local hasState = castComp.Cast and castComp.Cast.SpellCastState and true or false
-        local spell = hasState and castComp.Cast.SpellCastState.SpellId and castComp.Cast.SpellCastState.SpellId.OriginatorPrototype or "<nil>"
-        print(string.format("[DebugDump]   SpellCastIsCasting: present hasCast=%s hasState=%s spell=%s",
-            tostring(hasCast), tostring(hasState), tostring(spell)))
-    end
-    print(string.format("[DebugDump]   FTBLockedIn=%s MovementQueue=%s",
-        tostring(State.Session.FTBLockedIn[uuid]),
-        tostring(State.Session.MovementQueue[uuid] ~= nil)))
-    if entity.ServerCharacter and entity.ServerCharacter.StatusManager and entity.ServerCharacter.StatusManager.Statuses then
-        local statusIds = {}
-        for _, status in ipairs(entity.ServerCharacter.StatusManager.Statuses) do
-            if status.StatusId then table.insert(statusIds, status.StatusId) end
-        end
-        if #statusIds > 0 then
-            print("[DebugDump]   Statuses: " .. table.concat(statusIds, ", "))
-        end
-    end
-    if entity.ActionResources and entity.ActionResources.Resources then
-        local parts = {}
-        for _, rt in ipairs({"ActionPoint", "BonusActionPoint", "ReactionActionPoint", "Movement"}) do
-            local ruuid = Constants.ACTION_RESOURCES[rt]
-            local r = ruuid and entity.ActionResources.Resources[ruuid]
-            if r and r[1] then
-                table.insert(parts, rt .. "=" .. tostring(r[1].Amount) .. "/" .. tostring(r[1].MaxAmount))
-            end
-        end
-        if #parts > 0 then print("[DebugDump]   Resources: " .. table.concat(parts, " ")) end
-    end
-    local brawler = M.Roster.getBrawlerByUuid(uuid)
-    if brawler then
-        print(string.format("[DebugDump]   Brawler: isPaused=%s actionInterval=%s targetUuid=%s hasPulseTimer=%s",
-            tostring(brawler.isPaused), tostring(brawler.actionInterval),
-            tostring(brawler.targetUuid and M.Utils.getDisplayName(brawler.targetUuid) or "<nil>"),
-            tostring(State.Session.PulseActionTimers[uuid] ~= nil)))
-    end
-end
-
-local function dumpFullState(label)
-    print("[DebugDump] ======== DUMP START (" .. tostring(label or "manual") .. ") ========")
-    -- Dump the currently-controlled character first
-    if State.Session.Players then
-        for uuid, player in pairs(State.Session.Players) do
-            if player.isControllingDirectly then
-                dumpBrawlerState(uuid, "CONTROLLED")
-                break
+    for _, brawler in pairs(M.Roster.getBrawlers()) do
+        if brawler.actionInterval then
+            brawler.actionInterval = math.max(Constants.MINIMUM_ACTION_INTERVAL, math.floor(brawler.actionInterval*value/oldValue + 0.5))
+            if State.Session.PulseActionTimers[brawler.uuid] then
+                RT.Timers.stopPulseAction(brawler)
+                RT.Timers.startPulseAction(brawler, brawler.actionInterval)
             end
         end
     end
-    -- Dump all brawlers
-    for uuid, _ in pairs(M.Roster.getBrawlers()) do
-        if not (State.Session.Players[uuid] and State.Session.Players[uuid].isControllingDirectly) then
-            local label2 = State.Session.Players[uuid] and "PLAYER" or "NPC"
-            dumpBrawlerState(uuid, label2)
-        end
-    end
-    print("[DebugDump] -------- TurnOrder.Groups --------")
-    TurnOrder.showTurnOrderGroups()
-    print("[DebugDump] -------- TurnOrder.Groups2 --------")
-    TurnOrder.showTurnOrderGroups2()
-    print("[DebugDump] ======== DUMP END ========")
 end
 
 return {
@@ -1030,8 +971,8 @@ return {
     clearMarksOutOfCombat = clearMarksOutOfCombat,
     removeLeftoverMarkers = removeLeftoverMarkers,
     enableMod = enableMod,
+    modStatusMessage = modStatusMessage,
     disableMod = disableMod,
-    dumpFullState = dumpFullState,
     setCharacterArchetype = setCharacterArchetype,
     getCharacterArchetype = getCharacterArchetype,
     postLoadoutsToUser = postLoadoutsToUser,
@@ -1085,7 +1026,7 @@ return {
         true_pause = onMCMTruePause,
         auto_pause_on_downed = function (v) State.Settings.AutoPauseOnDowned = v end,
         auto_pause_on_combat_start = function (v) State.Settings.AutoPauseOnCombatStart = v end,
-        action_interval = function (v) State.Settings.ActionInterval = v end,
+        action_interval = onMCMActionInterval,
         combat_round_duration = function (v) State.Settings.CombatRoundDuration = v end,
         hitpoints_multiplier = onMCMHitpointsMultiplier,
         full_auto = setFullAuto,
@@ -1097,7 +1038,10 @@ return {
         hogwild_mode = function (v) State.Settings.HogwildMode = v end,
         max_party_size = onMCMMaxPartySize,
         turn_based_swarm_mode = onMCMTurnBasedSwarmMode,
-        leaderboard_enabled = function (v) State.Settings.LeaderboardEnabled = v end,
+        leaderboard_enabled = function (v)
+            State.Settings.LeaderboardEnabled = v
+            Leaderboard.refreshOpenWindows()
+        end,
         no_freeze_on_bonus_actions_during_pause = function (v) State.Settings.NoFreezeOnBonusActionsDuringPause = v end,
         players_go_together = function (v) State.Settings.PlayersGoTogether = v end,
         swarm_turn_timeout = function (v) State.Settings.SwarmTurnTimeout = v end,
