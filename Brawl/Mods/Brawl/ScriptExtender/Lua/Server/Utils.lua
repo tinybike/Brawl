@@ -4,10 +4,15 @@ local function getBasename(path)
     return name:match("(.+)%..+$") or name
 end
 
--- debug log file: last LOG_MAX lines, rewritten often so it's still there after a crash to desktop
+-- debug log file: versions and load order on top, then the last LOG_MAX lines. Rewritten every couple of
+-- seconds so it's still there after a crash to desktop
 local LOG_FILE = "Brawl/debug.log"
 local LOG_MAX = 3000
+local LOG_SAVE_DELAY = 2000
+local logHeader = {}
+-- ring buffer, logNext is the slot the next line goes in (and the oldest line once it's full)
 local logLines = {}
+local logNext = 1
 local logTimer
 
 local function flushLog()
@@ -15,10 +20,18 @@ local function flushLog()
         Ext.Timer.Cancel(logTimer)
         logTimer = nil
     end
-    Ext.IO.SaveFile(LOG_FILE, table.concat(logLines, "\n") .. "\n")
+    local out = {}
+    for _, line in ipairs(logHeader) do
+        out[#out + 1] = line
+    end
+    local count = #logLines
+    for i = 0, count - 1 do
+        out[#out + 1] = logLines[(logNext - 1 + i) % count + 1]
+    end
+    Ext.IO.SaveFile(LOG_FILE, table.concat(out, "\n") .. "\n")
 end
 
-local function fileLog(...)
+local function formatLogLine(...)
     local parts = {}
     for i = 1, select("#", ...) do
         local v = select(i, ...)
@@ -28,12 +41,14 @@ local function fileLog(...)
         end
         parts[#parts + 1] = tostring(v)
     end
-    logLines[#logLines + 1] = string.format("%.3f %s", Ext.Utils.MonotonicTime()/1000, table.concat(parts, " "))
-    if #logLines > LOG_MAX then
-        table.remove(logLines, 1)
-    end
+    return string.format("%.3f %s", Ext.Utils.MonotonicTime()/1000, table.concat(parts, " "))
+end
+
+local function fileLog(...)
+    logLines[logNext] = formatLogLine(...)
+    logNext = logNext % LOG_MAX + 1
     if not logTimer then
-        logTimer = Ext.Timer.WaitFor(1000, function ()
+        logTimer = Ext.Timer.WaitFor(LOG_SAVE_DELAY, function ()
             logTimer = nil
             flushLog()
         end)
@@ -51,6 +66,7 @@ end
 
 local function startDebugLog()
     logLines = {}
+    logNext = 1
     local mods = {}
     for _, uuid in ipairs(Ext.Mod.GetLoadOrder()) do
         local mod = Ext.Mod.GetMod(uuid)
@@ -58,8 +74,10 @@ local function startDebugLog()
             mods[#mods + 1] = mod.Info.Name .. " " .. table.concat(mod.Info.ModVersion, ".")
         end
     end
-    fileLog("Brawl", table.concat(Ext.Mod.GetMod(ModuleUUID).Info.ModVersion, "."), "SE", Ext.Utils.Version(), "swarm", tostring(State and State.Settings.TurnBasedSwarmMode))
-    fileLog("load order:", table.concat(mods, " | "))
+    logHeader = {
+        formatLogLine("Brawl", table.concat(Ext.Mod.GetMod(ModuleUUID).Info.ModVersion, "."), "SE", Ext.Utils.Version(), "swarm", tostring(State and State.Settings.TurnBasedSwarmMode)),
+        formatLogLine("load order:", table.concat(mods, " | ")),
+    }
     flushLog()
 end
 
@@ -86,7 +104,6 @@ local function logTurnOrder(tag, combatEntity)
         groups[#groups + 1] = string.format("%d:%s[%s]", i - 1, tostring(group.Initiative), table.concat(names, ","))
     end
     fileLog("[TurnOrder]", tag, "round", turnOrder.Round, "groups", #turnOrder[Constants.TURN_GROUPS], "indexes", table.concat(indexes, ","), table.concat(groups, " "))
-    flushLog()
 end
 
 local function debugPrint(...)
@@ -591,7 +608,7 @@ end
 local function showNotification(uuid, text, duration)
     if State.isPlayerControllingDirectly(uuid) then
         duration = duration or math.ceil(Constants.MOD_STATUS_MESSAGE_DURATION / 1000)
-        Ext.ServerNet.PostMessageToClient(uuid, "Notification", Ext.Json.Stringify({text = text, duration = duration}))
+        Ext.ServerNet.PostMessageToClient(uuid, "Brawl_Notification", Ext.Json.Stringify({text = text, duration = duration}))
     end
 end
 
