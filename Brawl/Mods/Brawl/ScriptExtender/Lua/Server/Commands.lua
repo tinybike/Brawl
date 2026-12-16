@@ -6,7 +6,7 @@ local function modStatusMessage(message, duration)
     if State.Session.ModStatusMessageTimer ~= nil then
         Ext.Timer.Cancel(State.Session.ModStatusMessageTimer)
     end
-    -- one handle for both steps, so a quick second message cancels whichever part of the first is pending
+    -- one handle so a second message cancels the first
     State.Session.ModStatusMessageTimer = Ext.Timer.WaitFor(50, function ()
         Osi.QuestMessageShow("ModStatusMessage", message)
         State.Session.ModStatusMessageTimer = Ext.Timer.WaitFor(duration or Constants.MOD_STATUS_MESSAGE_DURATION, function ()
@@ -166,8 +166,7 @@ end
 
 local function disableMod(noNotify)
     State.Settings.ModEnabled = false
-    -- our helper orbs kept the party in combat for good once nothing was left to clean them up,
-    -- and a pause left running stays forced turn based
+    -- leftover helpers keep the party in combat and a running pause stays turn based
     Pause.releaseAll()
     RT.Timers.cancelCombatRoundTimers()
     TurnOrder.endStuckCombat()
@@ -555,8 +554,7 @@ local function onOnMe(data)
                     if brawler then
                         brawler.lockedOnTarget = false
                     end
-                    -- the move often ends early (the game stops it a step or two in), which used to hand the companion straight
-                    -- back to the AI. Keep sending it until it's actually close or the time's up, then restart its pulse right away
+                    -- the game often stops the move a step in, keep sending it until it's close or time's up
                     local companionUuid = uuid
                     local giveUpAt = Ext.Utils.MonotonicTime() + Constants.ON_ME_HOLD_TIME
                     local function regroup()
@@ -929,9 +927,7 @@ local function onMCMTurnBasedSwarmMode(value)
             disableMod(true)
             -- next tick so the teardown and the re-add don't land in one frame
             Ext.OnNextTick(function ()
-                if not State.Settings.TurnBasedSwarmMode then
-                    enableMod(true)
-                end
+                enableMod(true)
             end)
         end
         modStatusMessage("Real-Time Mode")

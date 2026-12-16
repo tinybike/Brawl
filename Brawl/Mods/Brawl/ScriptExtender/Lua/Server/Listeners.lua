@@ -26,7 +26,7 @@ local function onGameStateChanged(e)
     end
 end
 
--- each step on its own, one that throws on some modded character used to skip everything after it for the level
+-- one step throwing used to skip the rest for the whole level
 local startSteps = {
     {"memoizeAll", function () M.memoizeAll() end},
     {"reloadRecords", function () State.reloadRecords() end},
@@ -397,6 +397,7 @@ local function onCharacterLeftParty(character)
         if State.Session.Players and State.Session.Players[uuid] then
             State.Session.Players[uuid] = nil
         end
+        State.revertHitpoints(uuid)
         -- NB: can remove this??
         -- local level = M.Osi.GetRegion(uuid)
         -- if State.Session.Brawlers and State.Session.Brawlers[level] and State.Session.Brawlers[level][uuid] then
@@ -756,8 +757,9 @@ local function onLeveledUp(character)
 end
 
 local function onEntityEvent(characterGuid, eventUuid)
-    debugPrint("EntityEvent", characterGuid, eventUuid)
+    -- only ours, story NPCs fire these several times a second and flood the log
     if State.Session.ActiveMovements[eventUuid] then
+        debugPrint("EntityEvent", characterGuid, eventUuid)
         Movement.finishMovement(M.Osi.GetUUID(characterGuid), eventUuid, State.Session.ActiveMovements[eventUuid])
     end
 end

@@ -264,8 +264,7 @@ local function getMemberUuid(member)
     return member.Entity and member.Entity.Uuid and member.Entity.Uuid.EntityUuid
 end
 
--- every helper that ever joined leaves an empty group behind (hundreds by round 300), and items that got hit
--- by a spell get their own groups and turns. only characters and our helpers are worth a slot
+-- old helpers leave empty groups behind and items that got hit get turns. keep characters and our helpers
 local function isRealGroup(group)
     for _, member in ipairs(group.Members) do
         local uuid = getMemberUuid(member)
@@ -291,9 +290,8 @@ local function copyGroup(group, oldIndex, initiative)
     }
 end
 
--- the index lists point into the groups by position. any time the groups get rewritten the indexes have to
--- move with them: left alone they point past the end, the round ends on the spot and the counter spins.
--- groups carry the 0-based oldIndex they came from, a split group can map one old index to several new ones
+-- indexes point at groups by position, so they have to follow any rewrite or the round counter spins.
+-- oldIndex is 0-based, a split group maps one old index to several new ones
 local function remapIndexes(indexes, groups)
     local moved = {}
     for i, group in ipairs(groups) do
@@ -604,8 +602,7 @@ local function setPlayerTurnsActive(skipTurn, holdAll)
         return
     end
     local indexes = remapIndexes(turnOrder[TURN_INDEXES], groupsPlayers)
-    -- the round lasts as long as somebody in the index list is still taking their turn. if that's only someone
-    -- asleep or downed, the game ends their turn the frame it starts and the next round begins right away
+    -- someone asleep or downed ends their turn instantly, so they can't be the one holding the round
     local listed = {}
     for _, idx in ipairs(indexes) do
         listed[idx] = true
@@ -778,11 +775,9 @@ local function isNearParty(uuid)
     return false
 end
 
--- A brawl nobody can finish: none of the hostiles left in it are alive, awake and anywhere near the party.
--- Story NPCs pulled in from across the map or knocked out for good kept these going forever, and the fight
--- only ever ended off the last enemy's Died. Only touches fights one of our helpers is in.
--- Plain Osi here, this also runs with the mod off when the memo cache doesn't get cleared
-local function isStuckCombat(combatGuid)
+-- a brawl nobody can finish, e.g. story NPCs pulled in from across the map or knocked out for good.
+-- only fights one of our helpers is in. anyNear = the slow watch, which also gives up on far away enemies
+local function isStuckCombat(combatGuid, anyNear)
     if not combatGuid or Utils.getNarrativeCombatLabel(combatGuid) then
         return false
     end
@@ -794,7 +789,7 @@ local function isStuckCombat(combatGuid)
             ours = true
         elseif Osi.IsCharacter(uuid) == 1 and Osi.IsDead(uuid) == 0 and Osi.IsEnemy(host, uuid) == 1
                 and (Osi.GetHitpoints(uuid) or 0) > 0 and Osi.CanFight(uuid) == 1 and Osi.IsOnStage(uuid) == 1
-                and Osi.HasActiveStatus(uuid, "FORCE_KNOCKED_OUT_PERMANENTLY") == 0 and isNearParty(uuid) then
+                and Osi.HasActiveStatus(uuid, "FORCE_KNOCKED_OUT_PERMANENTLY") == 0 and (not anyNear or isNearParty(uuid)) then
             return false
         end
     end
@@ -802,17 +797,17 @@ local function isStuckCombat(combatGuid)
 end
 
 -- the host isn't always in it, F11 right after a fight left two companions alone in combat with the helpers
-local function findStuckCombat()
+local function findStuckCombat(anyNear)
     for uuid in pairs(State.Session.Players or {}) do
         local combatGuid = Osi.CombatGetGuidFor(uuid)
-        if isStuckCombat(combatGuid) then
+        if isStuckCombat(combatGuid, anyNear) then
             return combatGuid
         end
     end
 end
 
 endStuckCombat = function (combatGuid)
-    combatGuid = combatGuid or findStuckCombat()
+    combatGuid = combatGuid or findStuckCombat(false)
     if not combatGuid then
         return false
     end
@@ -826,20 +821,24 @@ endStuckCombat = function (combatGuid)
     return true
 end
 
--- slow check while fighting, a stuck fight has to look stuck twice in a row so one still joining isn't cut short
-local stuckCombatSeen
+-- has to look stuck three times running (30s) so enemies still walking in or regrouping aren't cut short
+local stuckCombatSeen, stuckChecks = nil, 0
 local function stuckCombatWatch()
     Ext.Timer.WaitFor(10000, stuckCombatWatch)
     if not M.Roster or not State.Settings.ModEnabled or State.isDialogHolding() or Pause.isPartyInFTB() then
         stuckCombatSeen = nil
         return
     end
-    local combatGuid = findStuckCombat()
+    local combatGuid = findStuckCombat(true)
     if combatGuid and combatGuid == stuckCombatSeen then
-        stuckCombatSeen = nil
-        endStuckCombat(combatGuid)
+        stuckChecks = stuckChecks + 1
+        if stuckChecks >= 3 then
+            stuckCombatSeen = nil
+            endStuckCombat(combatGuid)
+        end
     else
         stuckCombatSeen = combatGuid
+        stuckChecks = 1
     end
 end
 Ext.Timer.WaitFor(10000, stuckCombatWatch)

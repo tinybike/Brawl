@@ -1187,8 +1187,7 @@ local function onFlagSet(flag)
     end
 end
 
--- the run only resumes on ReactionInterruptUsed or a decision. a prompt that goes away some other way (reactor
--- downed, prompt dropped) held the whole swarm forever, and the watchdog doesn't look while a run is going
+-- a reaction prompt that vanishes without an answer used to hold the swarm forever
 local REACTION_PROMPT_TIMEOUT = 30000
 local reactionTimeout
 

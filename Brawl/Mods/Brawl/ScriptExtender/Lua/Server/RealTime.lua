@@ -442,9 +442,7 @@ local function onCombatRoundStarted(combatGuid, round)
             end
         end)
     end
-    -- death saves roll when a downed character's turn starts, and in real time that's every round: downed to dead
-    -- in under 20 s with nobody touching them. only let their turn start every few rounds, slower while help is coming.
-    -- nothing is stored on the character, so with the mod gone they just roll like normal again
+    -- death saves roll at turn start, which in real time is every 6s. only give downed members a turn every few rounds
     local skipTurn = {}
     for uuid, player in pairs(State.Session.Players) do
         if M.Utils.isDowned(uuid) then
