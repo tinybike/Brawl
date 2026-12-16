@@ -310,24 +310,24 @@ local function hostOnly(handler, stateChannel, getState)
     end
 end
 
-Ext.RegisterNetListener("Encounters.SpawnAtPlayer", function(payload, userId)
+Ext.RegisterNetListener("Encounters.SpawnAtPlayer", hostOnly(function(payload, userId)
     local opts = {}
     if payload and payload ~= "" then
         local ok, parsed = pcall(Ext.Json.Parse, payload)
         if ok and type(parsed) == "table" then
             opts = parsed
         else
-            -- Legacy/fallback: numeric payload was previously the difficultyOffset
+            -- older clients sent just the difficulty offset
             opts = {difficultyOffset = tonumber(payload) or 0}
         end
     end
-    -- MP: spawn at the requesting user's controlled character, not always the host's
+    -- spawn at whoever the host is controlling right now
     if not opts.host then
         local player = State.getPlayerByUserId(Utils.peerToUserId(userId))
         if player and player.uuid then opts.host = player.uuid end
     end
     Encounters.spawnAtPlayer(opts)
-end)
+end))
 
 Ext.RegisterNetListener("Encounters.SetAutoSpawnOnCombatStart", hostOnly(function(payload)
     setAutoSpawnOnCombatStart(payload == "true")
