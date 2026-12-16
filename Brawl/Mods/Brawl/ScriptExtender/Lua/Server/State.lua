@@ -25,35 +25,59 @@ local Settings = {
     SwarmTurnTimeout = 30.0,
     SwarmChunkSize = 20,
     AutotriggerSwarmModeCompanionAI = false,
-    ExcludeEnemyTiers = nil,
+    ExcludeEnemyTiers = "mythical",
     DisableEnemyAI = false,
 }
+local DEFAULT_MAX_PARTY_SIZE = Settings.MaxPartySize
+local settingIds = {
+    ModEnabled = "mod_enabled",
+    CompanionAIEnabled = "companion_ai_enabled",
+    TruePause = "true_pause",
+    AutoPauseOnDowned = "auto_pause_on_downed",
+    AutoPauseOnCombatStart = "auto_pause_on_combat_start",
+    ActionInterval = "action_interval",
+    CombatRoundDuration = "combat_round_duration",
+    FullAuto = "full_auto",
+    HitpointsMultiplier = "hitpoints_multiplier",
+    CompanionTactics = "companion_tactics",
+    DefensiveTacticsMaxDistance = "defensive_tactics_max_distance",
+    HelpDowned = "help_downed",
+    CompanionAIMaxSpellLevel = "companion_ai_max_spell_level",
+    HogwildMode = "hogwild_mode",
+    MaxPartySize = "max_party_size",
+    TurnBasedSwarmMode = "turn_based_swarm_mode",
+    LeaderboardEnabled = "leaderboard_enabled",
+    NoFreezeOnBonusActionsDuringPause = "no_freeze_on_bonus_actions_during_pause",
+    PlayersGoTogether = "players_go_together",
+    SwarmTurnTimeout = "swarm_turn_timeout",
+    SwarmChunkSize = "swarm_chunk_size",
+    AutotriggerSwarmModeCompanionAI = "autotrigger_swarm_mode_companion_ai",
+    ExcludeEnemyTiers = "exclude_enemy_tiers",
+}
+-- 2.2.8 is the first version that really reads MCM (it used to load after Brawl), and an F11 press from back
+-- then saved mod_enabled off. Turn it back on once per install, the file says we already did
+local RESET_MARKER = "Brawl/mod_enabled_reset.txt"
+local modReenabled = false
 if MCM then
-    Settings.ModEnabled = MCM.Get("mod_enabled")
-    Settings.CompanionAIEnabled = MCM.Get("companion_ai_enabled")
-    Settings.TruePause = MCM.Get("true_pause")
-    Settings.AutoPauseOnDowned = MCM.Get("auto_pause_on_downed")
-    Settings.AutoPauseOnCombatStart = MCM.Get("auto_pause_on_combat_start")
-    Settings.ActionInterval = MCM.Get("action_interval")
-    Settings.CombatRoundDuration = MCM.Get("combat_round_duration")
-    Settings.FullAuto = MCM.Get("full_auto")
-    Settings.HitpointsMultiplier = MCM.Get("hitpoints_multiplier")
-    Settings.CompanionTactics = MCM.Get("companion_tactics")
-    Settings.DefensiveTacticsMaxDistance = MCM.Get("defensive_tactics_max_distance")
-    Settings.HelpDowned = MCM.Get("help_downed") or "Always"
-    Settings.CompanionAIMaxSpellLevel = MCM.Get("companion_ai_max_spell_level")
-    Settings.HogwildMode = MCM.Get("hogwild_mode")
-    Settings.MaxPartySize = MCM.Get("max_party_size")
-    Settings.TurnBasedSwarmMode = MCM.Get("turn_based_swarm_mode")
-    Settings.LeaderboardEnabled = MCM.Get("leaderboard_enabled")
-    Settings.NoFreezeOnBonusActionsDuringPause = MCM.Get("no_freeze_on_bonus_actions_during_pause")
-    Settings.PlayersGoTogether = MCM.Get("players_go_together")
-    Settings.SwarmTurnTimeout = MCM.Get("swarm_turn_timeout")
-    Settings.SwarmChunkSize = MCM.Get("swarm_chunk_size")
-    Settings.AutotriggerSwarmModeCompanionAI = MCM.Get("autotrigger_swarm_mode_companion_ai")
-    Settings.ExcludeEnemyTiers = MCM.Get("exclude_enemy_tiers")
+    -- a missing value keeps the default, nil would read as "off" and break the numbers
+    for key, id in pairs(settingIds) do
+        local value = MCM.Get(id)
+        if value ~= nil then
+            Settings[key] = value
+        end
+    end
+    if Settings.ExcludeEnemyTiers == "" then
+        Settings.ExcludeEnemyTiers = nil
+    end
     if MCM.Get("debug_logging") then
         Constants.DEBUG_LOGGING = true
+    end
+    if not Ext.IO.LoadFile(RESET_MARKER) then
+        if Settings.ModEnabled == false then
+            Settings.ModEnabled = true
+            modReenabled = true
+        end
+        Ext.IO.SaveFile(RESET_MARKER, "mod_enabled checked\n")
     end
 end
 
@@ -76,7 +100,8 @@ local Session = {
     IsNextCombatRoundQueued = false,
     MovementQueue = {},
     MovementResourceListeners = {},
-    PartyMembersHitpointsListeners = {},
+    HitpointsListeners = {},
+    LastSeenHp = {},
     TurnBasedListeners = {},
     TranslateChangedEventListeners = {},
     FTBLockedIn = {},
@@ -119,6 +144,7 @@ local Session = {
     ExcludeEnemyTierIndex = Utils.getTierIndex(Settings.ExcludeEnemyTiers),
     CombatHelper = nil,
     IsInDialog = false,
+    ModReenabled = modReenabled,
     -- in-memory copies of the ModifiedHitpoints/MovementDistances mod vars, loaded lazily
     ModifiedHitpoints = nil,
     MovementDistances = nil,
@@ -290,7 +316,7 @@ local function isToTCombatHelper(uuid)
 end
 
 local function disableDynamicCombatCamera()
-    Ext.ServerNet.BroadcastMessage("DisableDynamicCombatCamera", "")
+    Ext.ServerNet.BroadcastMessage("Brawl_DisableDynamicCombatCamera", "")
 end
 
 local function hasDirectHeal(uuid, preparedSpells, excludeSelfOnly, bonusActionOnly)
@@ -404,6 +430,32 @@ local function capMovementDistance(entityUuid)
     end
 end
 
+local onHealthChanged
+
+-- one Health watch per character with a record, any MaxHp recalc (status, gear, level up) wipes a direct write
+local function watchHitpoints(uuid, entity)
+    if not Session.HitpointsListeners[uuid] then
+        Session.HitpointsListeners[uuid] = Ext.Entity.Subscribe("Health", onHealthChanged, entity)
+    end
+end
+
+local function stopHitpointsListener(uuid)
+    if Session.HitpointsListeners[uuid] then
+        Ext.Entity.Unsubscribe(Session.HitpointsListeners[uuid])
+        Session.HitpointsListeners[uuid] = nil
+    end
+    Session.LastSeenHp[uuid] = nil
+end
+
+local function writeHitpoints(uuid, entity, maxHp, hp)
+    Session.HitpointsUpdating[uuid] = true
+    entity.Health.MaxHp = maxHp
+    entity.Health.Hp = hp
+    entity:Replicate("Health")
+    Session.HitpointsUpdating[uuid] = nil
+    Session.LastSeenHp[uuid] = hp
+end
+
 local function revertHitpoints(entityUuid)
     local records = hitpointsRecords()
     local record = records[entityUuid]
@@ -411,52 +463,94 @@ local function revertHitpoints(entityUuid)
         local entity = Ext.Entity.Get(entityUuid)
         if entity and entity.Health then
             local multiplier = record.multiplier or Settings.HitpointsMultiplier
-            local maxHp = entity.Health.MaxHp
-            -- small changes (Aid etc) still carry our multiplier, but if it's back near the unmodified value the game
-            -- recalculated it (level up, gear...) and there's nothing of ours left to undo
-            if math.abs(maxHp - record.maxHp) < math.abs(maxHp - record.maxHp/multiplier) then
-                Session.HitpointsUpdating[entityUuid] = true
-                entity.Health.MaxHp = math.floor(entity.Health.MaxHp/multiplier + 0.5)
-                entity.Health.Hp = math.floor(entity.Health.Hp/multiplier + 0.5)
-                entity:Replicate("Health")
-                Session.HitpointsUpdating[entityUuid] = nil
+            local health = entity.Health
+            if multiplier == 1 then
+                -- nothing of ours to undo
+            elseif health.MaxHp == record.maxHp and record.baseMaxHp then
+                -- back to the exact value we started from, dividing drifts with the rounding
+                writeHitpoints(entityUuid, entity, record.baseMaxHp, math.min(record.baseMaxHp, math.floor(health.Hp/multiplier + 0.5)))
+            elseif math.abs(health.MaxHp - record.maxHp) < math.abs(health.MaxHp - record.maxHp/multiplier) then
+                -- older records have no base value
+                writeHitpoints(entityUuid, entity, math.floor(health.MaxHp/multiplier + 0.5), math.floor(health.Hp/multiplier + 0.5))
             else
-                debugPrint("MaxHp changed since it was modified, dropping record", entityUuid, record.maxHp, entity.Health.MaxHp)
+                -- back near the unmodified value, the game recalculated it and there's nothing left to undo
+                debugPrint("MaxHp changed since it was modified, dropping record", entityUuid, record.maxHp, health.MaxHp)
             end
             records[entityUuid] = nil
             saveRecords("ModifiedHitpoints")
         end
     end
+    stopHitpointsListener(entityUuid)
 end
 
 local function modifyHitpoints(entityUuid)
     local records = hitpointsRecords()
-    if records[entityUuid] == nil and M.Osi.IsCharacter(entityUuid) == 1 and M.Osi.IsDead(entityUuid) == 0 then
+    local multiplier = Settings.HitpointsMultiplier
+    if multiplier ~= 1 and records[entityUuid] == nil and M.Osi.IsCharacter(entityUuid) == 1 and M.Osi.IsDead(entityUuid) == 0 then
         local entity = Ext.Entity.Get(entityUuid)
         if entity and entity.Health then
-            Session.HitpointsUpdating[entityUuid] = true
-            entity.Health.MaxHp = math.floor(entity.Health.MaxHp*Settings.HitpointsMultiplier + 0.5)
-            entity.Health.Hp = math.floor(entity.Health.Hp*Settings.HitpointsMultiplier + 0.5)
-            entity:Replicate("Health")
-            Session.HitpointsUpdating[entityUuid] = nil
-            records[entityUuid] = {maxHp = entity.Health.MaxHp, multiplier = Settings.HitpointsMultiplier}
+            local baseMaxHp = entity.Health.MaxHp
+            local maxHp = math.floor(baseMaxHp*multiplier + 0.5)
+            writeHitpoints(entityUuid, entity, maxHp, math.floor(entity.Health.Hp*multiplier + 0.5))
+            records[entityUuid] = {maxHp = maxHp, multiplier = multiplier, baseMaxHp = baseMaxHp}
             saveRecords("ModifiedHitpoints")
+            watchHitpoints(entityUuid, entity)
         end
     end
 end
 
--- revert + modify, unless the record already matches the current multiplier. Saves the mod var writes and
--- the +1 hp rounding drift from dividing and multiplying again.
+-- revert + modify, unless the record already matches the current multiplier. Saves the mod var writes
 local function refreshHitpoints(entityUuid)
     local record = hitpointsRecords()[entityUuid]
     if record and record.multiplier == Settings.HitpointsMultiplier then
         local entity = Ext.Entity.Get(entityUuid)
         if entity and entity.Health and entity.Health.MaxHp == record.maxHp then
+            -- records come back with the save, the watch doesn't
+            watchHitpoints(entityUuid, entity)
             return
         end
     end
     revertHitpoints(entityUuid)
     modifyHitpoints(entityUuid)
+end
+
+onHealthChanged = function (entity, _, _)
+    local uuid = entity.Uuid.EntityUuid
+    if Session.HitpointsUpdating[uuid] then
+        return
+    end
+    local records = hitpointsRecords()
+    local record = records[uuid]
+    if not record then
+        return
+    end
+    local health = entity.Health
+    if health.MaxHp == record.maxHp then
+        Session.LastSeenHp[uuid] = health.Hp
+        return
+    end
+    -- MaxHp got recalculated without our multiplier, put it back on the new value and keep the hp fraction
+    -- from before (the recalc may have clamped Hp to the unmultiplied max)
+    local multiplier = Settings.HitpointsMultiplier
+    if multiplier == 1 then
+        records[uuid] = nil
+        saveRecords("ModifiedHitpoints")
+        return stopHitpointsListener(uuid)
+    end
+    local baseMaxHp = health.MaxHp
+    local maxHp = math.floor(baseMaxHp*multiplier + 0.5)
+    local lastHp = Session.LastSeenHp[uuid]
+    local hp
+    if health.Hp <= 0 then
+        hp = 0
+    elseif lastHp then
+        hp = math.max(1, math.floor(maxHp*math.min(1, lastHp/record.maxHp) + 0.5))
+    else
+        hp = math.min(maxHp, math.floor(health.Hp*multiplier + 0.5))
+    end
+    writeHitpoints(uuid, entity, maxHp, hp)
+    records[uuid] = {maxHp = maxHp, multiplier = multiplier, baseMaxHp = baseMaxHp}
+    saveRecords("ModifiedHitpoints")
 end
 
 local function onMovementResourceChanged(entity, _, _)
@@ -473,24 +567,6 @@ local function onMovementResourceChanged(entity, _, _)
             saveRecords("MovementDistances")
         end
         uncapMovementDistance(uuid)
-    end
-end
-
-local function onPartyMemberHealthChanged(entity, _, _)
-    local uuid = entity.Uuid.EntityUuid
-    if Session.HitpointsUpdating[uuid] then
-        return
-    end
-    local records = hitpointsRecords()
-    local record = records[uuid]
-    if record == nil or record.maxHp ~= entity.Health.MaxHp then
-        -- MaxHp got recalculated without our multiplier (or never had it), apply it again
-        if record then
-            debugDump(record)
-            records[uuid] = nil
-            saveRecords("ModifiedHitpoints")
-        end
-        modifyHitpoints(uuid)
     end
 end
 
@@ -533,10 +609,6 @@ local function setupPartyMembersHitpoints()
     for partyMemberUuid, _ in pairs(Session.Players) do
         if Ext.Entity.Get(partyMemberUuid) then
             refreshHitpoints(partyMemberUuid)
-            if Session.PartyMembersHitpointsListeners[partyMemberUuid] ~= nil then
-                Ext.Entity.Unsubscribe(Session.PartyMembersHitpointsListeners[partyMemberUuid])
-            end
-            Session.PartyMembersHitpointsListeners[partyMemberUuid] = Ext.Entity.Subscribe("Health", onPartyMemberHealthChanged, Ext.Entity.Get(partyMemberUuid))
         else
             print("WARN party member uuid or entity not found, what happened here?", partyMemberUuid)
         end
@@ -566,15 +638,19 @@ local function revertAllModifiedHitpoints()
     for _, uuid in ipairs(uuids) do
         revertHitpoints(uuid)
     end
-    for _, listener in pairs(Session.PartyMembersHitpointsListeners) do
+    for _, listener in pairs(Session.HitpointsListeners) do
         Ext.Entity.Unsubscribe(listener)
     end
-    Session.PartyMembersHitpointsListeners = {}
+    Session.HitpointsListeners = {}
+    Session.LastSeenHp = {}
 end
 
-local function setMaxPartySize()
-    Osi.SetMaxPartySizeOverride(Settings.MaxPartySize)
-    Osi.PROC_CheckPartyFull()
+-- at level start only touch the override if the player changed it, party limit mods use it too
+local function setMaxPartySize(force)
+    if force or Settings.MaxPartySize ~= DEFAULT_MAX_PARTY_SIZE then
+        Osi.SetMaxPartySizeOverride(Settings.MaxPartySize)
+        Osi.PROC_CheckPartyFull()
+    end
 end
 
 local function setupPlayer(guid)
@@ -668,6 +744,7 @@ return {
     revertHitpoints = revertHitpoints,
     modifyHitpoints = modifyHitpoints,
     refreshHitpoints = refreshHitpoints,
+    stopHitpointsListener = stopHitpointsListener,
     setupPartyMembersHitpoints = setupPartyMembersHitpoints,
     revertAllModifiedHitpoints = revertAllModifiedHitpoints,
     capMovementDistance = capMovementDistance,
