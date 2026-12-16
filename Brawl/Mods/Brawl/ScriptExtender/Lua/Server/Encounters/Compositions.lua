@@ -34,16 +34,21 @@ local function soeLoaded()
     return false
 end
 
--- Build a per-tier index of {uuid, tier, name, level, ...} entries.
+local rawTemplates = Ext.Require("Server/Encounters/EnemyTemplates.lua") or {}
+
+-- Built on first use, the game's templates aren't loaded yet when this file runs. Most of the ToT list is
+-- ToT's own MOD_* templates that don't exist here, and TOT_S_* are copies of story NPCs that drag the
+-- real ones (and their whole fight) into ours.
 local function buildIndex()
-    local raw = Ext.Require("Server/Encounters/EnemyTemplates.lua") or {}
     local soe = soeLoaded()
     local byTier = {}
     local byUuid = {}
-    local kept, skipped = 0, 0
-    for _, entry in ipairs(raw) do
-        if entry.soe and not soe then
-            skipped = skipped + 1
+    local kept, missing, story = 0, 0, 0
+    for _, entry in ipairs(rawTemplates) do
+        if entry.name:match("^TOT_S_") then
+            story = story + 1
+        elseif (entry.soe and not soe) or not Ext.Template.GetTemplate(entry.uuid) then
+            missing = missing + 1
         else
             byTier[entry.tier] = byTier[entry.tier] or {}
             table.insert(byTier[entry.tier], entry)
@@ -51,18 +56,17 @@ local function buildIndex()
             kept = kept + 1
         end
     end
-    debugPrint(string.format("[Encounters] templates loaded: %d (skipped %d SoE-only; SoE detected=%s)",
-        kept, skipped, tostring(soe)))
-    return byTier, byUuid
+    debugPrint(string.format("[Encounters] templates: %d usable, %d missing, %d story copies skipped (SoE=%s)",
+        kept, missing, story, tostring(soe)))
+    Compositions.templatesByTier, Compositions.templatesByUuid = byTier, byUuid
 end
-
-Compositions.templatesByTier, Compositions.templatesByUuid = buildIndex()
 
 function Compositions.tierValue(tier)
     return TIER_VALUE[tier] or 0
 end
 
 function Compositions.entryFor(uuid)
+    if not Compositions.templatesByUuid then buildIndex() end
     return Compositions.templatesByUuid[uuid]
 end
 
@@ -90,6 +94,7 @@ end
 -- Strategy: pick a single "boss" of ~40% the budget, then fill with smaller-tier picks until we land within ±1 of budget.
 -- Falls back to neighbor tiers if a target tier's bucket is empty.
 function Compositions.pickEncounterByTier(budget)
+    if not Compositions.templatesByTier then buildIndex() end
     local TIERS_LOW_TO_HIGH = {"low", "mid", "high", "ultra", "epic", "legendary", "mythical", "divine", "avatar"}
     local function tryPick(targetValue)
         for delta = 0, 4 do
