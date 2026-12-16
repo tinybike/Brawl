@@ -927,7 +927,12 @@ local function onMCMTurnBasedSwarmMode(value)
             State.uncapMovementDistances()
             State.disableDynamicCombatCamera()
             disableMod(true)
-            enableMod(true)
+            -- next tick so the teardown and the re-add don't land in one frame
+            Ext.OnNextTick(function ()
+                if not State.Settings.TurnBasedSwarmMode then
+                    enableMod(true)
+                end
+            end)
         end
         modStatusMessage("Real-Time Mode")
     end

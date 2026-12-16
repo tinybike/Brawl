@@ -513,7 +513,7 @@ useRemainingActions = function (brawler, run, swarmActors, callback, count)
                 return terminateActionSequence(brawler.uuid, run, swarmActors, callback)
             end
             -- movement failures are terminal: let Larian's AI handle these during mop-up
-            if err == "interpolation" or err == "path not found" or err == "out of movement" or err == "nodes" or err == "can't move" or err == "movement timed out" then
+            if err == "interpolation" or err == "path not found" or err == "out of movement" or err == "nodes" or err == "can't move" or err == "movement timed out" or err == "target too far" then
                 return terminateActionSequence(brawler.uuid, run, swarmActors, callback)
             end
             -- range/LOS failures: clear target and retry with a different one
