@@ -26,33 +26,53 @@ local function onGameStateChanged(e)
     end
 end
 
+-- each step on its own, one that throws on some modded character used to skip everything after it for the level
+local startSteps = {
+    {"memoizeAll", function () M.memoizeAll() end},
+    {"reloadRecords", function () State.reloadRecords() end},
+    {"resetSpellData", function () Spells.resetSpellData() end},
+    {"buildSpellTable", function () Spells.buildSpellTable() end},
+    {"setMaxPartySize", function () State.setMaxPartySize() end},
+    {"resetPlayers", function () State.resetPlayers() end},
+    {"setIsControllingDirectly", function () State.setIsControllingDirectly() end},
+    {"setMovementSpeedThresholds", function () Movement.setMovementSpeedThresholds() end},
+    {"setupPartyMembersHitpoints", function () State.setupPartyMembersHitpoints() end},
+    -- puts back speeds a reload mid-boost left behind. Saves from before 2.2.3 get one root template check
+    {"updateSpeedBoosts", function ()
+        local modVars = Ext.Vars.GetModVariables(ModuleUUID)
+        for uuid, _ in pairs(State.Session.Players or {}) do
+            Movement.updateSpeedBoost(uuid, not modVars.SpeedsMigrated)
+        end
+        modVars.SpeedsMigrated = true
+    end},
+    {"sweepHelpers", function () TurnOrder.sweepHelpers() end},
+    {"initBrawlers", function (level) Roster.initBrawlers(level) end},
+    {"capIdleNpcs", function () State.capIdleNpcs() end},
+    {"dispatch onStarted", function () dispatch("onStarted") end},
+    {"leaderboard", function () Leaderboard.initialize() end},
+    {"removeLeftoverMarkers", function () Commands.removeLeftoverMarkers() end},
+    {"resumeHalsinPortalEvent", function () Quests.resumeHalsinPortalEvent() end},
+    {"compat", function () Compat.check() end},
+}
+
 local function onStarted(level)
     debugPrint("onStarted")
-    M.memoizeAll()
-    State.reloadRecords()
-    Spells.resetSpellData()
-    Spells.buildSpellTable()
-    State.setMaxPartySize()
-    State.resetPlayers()
-    State.setIsControllingDirectly()
-    Movement.setMovementSpeedThresholds()
-    State.setupPartyMembersHitpoints()
-    -- puts back speeds a reload mid-boost left behind. Saves from before 2.2.3 get one root template check
-    local modVars = Ext.Vars.GetModVariables(ModuleUUID)
-    for uuid, _ in pairs(State.Session.Players or {}) do
-        Movement.updateSpeedBoost(uuid, not modVars.SpeedsMigrated)
+    for _, step in ipairs(startSteps) do
+        local ok, err = pcall(step[2], level)
+        if not ok then
+            Ext.Utils.PrintError("Brawl: level start step " .. step[1] .. " failed: " .. tostring(err))
+            debugPrint("onStarted step failed", step[1], err)
+        end
     end
-    modVars.SpeedsMigrated = true
-    TurnOrder.sweepHelpers()
-    Roster.initBrawlers(level)
-    State.capIdleNpcs()
-    dispatch("onStarted")
-    Leaderboard.initialize()
-    Commands.removeLeftoverMarkers()
-    Quests.resumeHalsinPortalEvent()
-    Compat.check()
     debugDump(State.Session.Players)
-    Ext.ServerNet.BroadcastMessage("Started", level)
+    Ext.ServerNet.BroadcastMessage("Brawl_Started", level)
+    Ext.ServerNet.BroadcastMessage("Brawl_ModEnabled", "1")
+    if State.Session.ModReenabled then
+        State.Session.ModReenabled = false
+        Ext.Timer.WaitFor(3000, function ()
+            Commands.modStatusMessage("Brawl was switched back on after the update. F11 turns it off for this session", 8000)
+        end)
+    end
 end
 
 local function onCombatStarted(combatGuid)
@@ -293,7 +313,9 @@ local function onGainedControl(targetGuid)
             if not State.Settings.TurnBasedSwarmMode then
                 RT.Listeners.onGainedControl(targetUuid)
             end
-            Ext.ServerNet.PostMessageToUser(targetUserId, "Brawl_GainedControl", targetUuid)
+            if targetUserId then
+                Ext.ServerNet.PostMessageToUser(targetUserId, "Brawl_GainedControl", targetUuid)
+            end
         end
     end
 end
@@ -375,10 +397,6 @@ local function onCharacterLeftParty(character)
         if State.Session.Players and State.Session.Players[uuid] then
             State.Session.Players[uuid] = nil
         end
-        if State.Session.PartyMembersHitpointsListeners[uuid] then
-            Ext.Entity.Unsubscribe(State.Session.PartyMembersHitpointsListeners[uuid])
-            State.Session.PartyMembersHitpointsListeners[uuid] = nil
-        end
         -- NB: can remove this??
         -- local level = M.Osi.GetRegion(uuid)
         -- if State.Session.Brawlers and State.Session.Brawlers[level] and State.Session.Brawlers[level][uuid] then
@@ -422,13 +440,19 @@ end
 -- thank u laughingleader
 ---@param component EsvStatusApplyEventOneFrameComponent
 local function onServerStatusApplyEvent(_, _, component)
-    if State.Settings.LeaderboardEnabled then
-        if component.StatusId == "HEAL" or component.Status.ServerStatus.Type == "HEAL" then
+    -- the status entity can already be gone by the time a deferred create gets here
+    local serverStatus = component.Status and component.Status.ServerStatus
+    if State.Settings.LeaderboardEnabled and serverStatus then
+        if component.StatusId == "HEAL" or serverStatus.Type == "HEAL" then
             if component.Target and component.Target.ServerCharacter then
-                local statusHandle = component.Status.ServerStatus.StatusHandle
+                local statusHandle = serverStatus.StatusHandle
                 for _, status in pairs(component.Target.ServerCharacter.StatusManager.Statuses) do
-                    if status.StatusHandle == statusHandle and status.CauseGUID and status.HealAmount and not M.Leaderboard.isExcludedHeal(status) then
+                    if status.StatusHandle == statusHandle and status.HealAmount and not M.Leaderboard.isExcludedHeal(status) then
+                        -- spell heals like Lay On Hands carry no cause, the cast we saw for this story action has the caster
                         local healerUuid = status.CauseGUID
+                        if (healerUuid == nil or healerUuid == Constants.NULL_UUID) and State.Session.StoryActionIDs[status.StoryActionID] then
+                            healerUuid = State.Session.StoryActionIDs[status.StoryActionID].casterUuid
+                        end
                         local targetUuid = component.Target.Uuid.EntityUuid
                         local targetMaxHp = component.Target.Health.MaxHp
                         local healAmount = (component.Target.Health.Hp == targetMaxHp) and status.HealAmount or math.min(status.HealAmount, targetMaxHp)
@@ -446,7 +470,7 @@ local function onServerStatusApplyEvent(_, _, component)
             end
         elseif component.StatusId == "QUIVERING_PALM_HP" then
             if component.Target and component.Target.ServerCharacter then
-                local statusHandle = component.Status.ServerStatus.StatusHandle
+                local statusHandle = serverStatus.StatusHandle
                 for _, status in pairs(component.Target.ServerCharacter.StatusManager.Statuses) do
                     if status.StatusHandle == statusHandle then
                         local casterUuid = status.CauseGUID
@@ -791,10 +815,13 @@ end
 local function stopListeners()
     cleanupAll()
     Quests.stopHalsinPortalEvent()
-    local listeners = State.Session.Listeners
-    for _, listener in pairs(listeners) do
+    for _, listener in pairs(State.Session.Listeners) do
         listener.stop(listener.handle)
     end
+    State.Session.Listeners = {}
+    -- nothing clears the memo caches without Tick, don't leave stale answers behind
+    M.clear()
+    Ext.ServerNet.BroadcastMessage("Brawl_ModEnabled", "0")
 end
 
 local osirisEvents = {
@@ -853,6 +880,7 @@ local entityEvents = {
 
 local function startListeners()
     debugPrint("Starting listeners...")
+    M.clear()
     local listeners = State.Session.Listeners
     listeners.Tick = {
         handle = Ext.Events.Tick:Subscribe(M.clear),
@@ -884,9 +912,39 @@ local function onMCMSettingSaved(payload)
     end
 end
 
+-- with the mod off only these still do anything: turning it back on, settings and the menu
+local allowedWhileOff = {
+    ModToggle = true,
+    ModeToggle = true,
+    LeaderboardToggle = true,
+    LeaderboardSetEnabled = true,
+    RequestLoadouts = true,
+    SaveLoadout = true,
+    LoadLoadout = true,
+    OverwriteLoadout = true,
+    DeleteLoadout = true,
+    RenameLoadout = true,
+    SetSummonReactionMode = true,
+    SetSharedCampChestAccess = true,
+    SetCharacterArchetype = true,
+}
+
 local function onNetMessage(data)
-    if Commands.NetMessage[data.Channel] then
-        Commands.NetMessage[data.Channel](data)
+    local name = data.Channel:match("^Brawl_(.+)")
+    if name and Commands.NetMessage[name] and (State.Settings.ModEnabled or allowedWhileOff[name]) then
+        Commands.NetMessage[name](data)
+    end
+end
+
+local function onLevelStartedWhileOff()
+    if not State.Settings.ModEnabled then
+        State.resetPlayers()
+        Ext.ServerNet.BroadcastMessage("Brawl_ModEnabled", "0")
+        Ext.Timer.WaitFor(3000, function ()
+            if not State.Settings.ModEnabled then
+                Commands.modStatusMessage("Brawl is off. Turn it on in Mod Configuration Menu or with its toggle key (F11)", 8000)
+            end
+        end)
     end
 end
 
@@ -897,7 +955,7 @@ local function startSession()
     if State.Settings.ModEnabled then
         startListeners()
     else
-        Ext.Osiris.RegisterListener("LevelGameplayStarted", 2, "after", State.resetPlayers)
+        Ext.Osiris.RegisterListener("LevelGameplayStarted", 2, "after", onLevelStartedWhileOff)
     end
 end
 
@@ -910,6 +968,9 @@ local function onSessionLoaded()
     Ext.Events.GameStateChanged:Subscribe(onGameStateChanged)
     if MCM then
         Ext.ModEvents.BG3MCM["MCM_Setting_Saved"]:Subscribe(onMCMSettingSaved)
+        if State.Session.ModReenabled then
+            MCM.Set("mod_enabled", true)
+        end
     end
     Ext.Events.NetMessage:Subscribe(onNetMessage)
     startSession()
