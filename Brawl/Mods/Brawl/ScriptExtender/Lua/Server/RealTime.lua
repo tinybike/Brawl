@@ -788,11 +788,26 @@ local function onLeftForceTurnBased(uuid)
     end
 end
 
+-- the game's free follow-up swings. in RT the extra attacks already land as repeat damage on the first swing
+local freeSwingStatuses = {
+    EXTRA_ATTACK = true,
+    EXTRA_ATTACK_2 = true,
+    EXTRA_ATTACK_3 = true,
+    WILDSTRIKE_EXTRA_ATTACK = true,
+    WILDSTRIKE_2_EXTRA_ATTACK = true,
+}
+
 local function onStatusApplied(targetGuid, statusId)
     if Movement.isSpeedBoostStatus(statusId) then
         local uuid = M.Osi.GetUUID(targetGuid)
         if uuid and M.Roster.getBrawlerByUuid(uuid) then
             Movement.updateSpeedBoost(uuid)
+        end
+    elseif freeSwingStatuses[statusId] then
+        local uuid = M.Osi.GetUUID(targetGuid)
+        local brawler = uuid and M.Roster.getBrawlerByUuid(uuid)
+        if brawler and brawler.numExtraAttacks > 0 then
+            Osi.RemoveStatus(uuid, statusId, "")
         end
     end
 end
