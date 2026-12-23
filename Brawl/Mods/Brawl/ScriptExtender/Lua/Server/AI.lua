@@ -5,6 +5,7 @@ local debugDump = Utils.debugDump
 local MAX_TARGET_STRIKES = 3
 local AVOID_TARGET_MS = 20000
 local RETRY_PREP_MS = 18000
+local RETRY_HELP_MS = 10000
 local STRIKE_ERRORS = {
     InvalidTarget = true,
     ["still out of range"] = true,
@@ -260,16 +261,23 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     if not State.Settings.TurnBasedSwarmMode and M.Osi.IsInForceTurnBasedMode(brawler.uuid) == 0 and Actions.isCasting(brawler.uuid) then
         return onFailed("still casting")
     end
-    if M.Utils.isPlayerOrAlly(brawler.uuid) and not bonusActionOnly and willHelp(brawler) then
+    if M.Utils.isPlayerOrAlly(brawler.uuid) and not bonusActionOnly and willHelp(brawler)
+            and (brawler.skipHelpUntil or 0) < Ext.Utils.MonotonicTime() then
         local players = State.Session.Players
         for playerUuid, player in pairs(players) do
             if not player.isBeingHelped and brawler.uuid ~= playerUuid and M.Utils.isDowned(playerUuid) and M.Osi.GetDistanceTo(playerUuid, brawler.uuid) < Constants.HELP_DOWNED_MAX_RANGE then
                 player.isBeingHelped = true
                 brawler.targetUuid = nil
                 debugPrint(brawler.displayName, "Helping target", playerUuid, M.Utils.getDisplayName(playerUuid))
+                -- never got there or got interrupted: let someone else try, nobody did before and they stayed down
+                local function helpFailed(err)
+                    player.isBeingHelped = false
+                    brawler.skipHelpUntil = Ext.Utils.MonotonicTime() + RETRY_HELP_MS
+                    onFailed(err)
+                end
                 return Movement.moveIntoPositionForSpell(brawler.uuid, playerUuid, "Target_Help", bonusActionOnly, function ()
-                    Actions.useSpellOnTarget(brawler.uuid, playerUuid, "Target_Help", true, onSubmitted, onCompleted, onFailed)
-                end, onFailed)
+                    Actions.useSpellOnTarget(brawler.uuid, playerUuid, "Target_Help", true, onSubmitted, onCompleted, helpFailed)
+                end, helpFailed)
             end
         end
     end
