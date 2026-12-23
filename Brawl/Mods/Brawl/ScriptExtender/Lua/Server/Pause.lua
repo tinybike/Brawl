@@ -45,13 +45,20 @@ local function unlock(entity)
             end
             local moveTo = State.Session.MovementQueue[uuid]
             debugDump(moveTo)
-            Movement.moveToPosition(uuid, moveTo, false, function ()
-                debugPrint(M.Utils.getDisplayName(uuid), "queued movement completed, starting pulse action")
-                local brawler = M.Roster.getBrawlerByUuid(uuid)
-                if brawler and not State.isPlayerControllingDirectly(uuid) then
-                    RT.Timers.startPulseAction(brawler)
+            local function resumeAI()
+                debugPrint(M.Utils.getDisplayName(uuid), "queued movement over, starting pulse action")
+                local mover = M.Roster.getBrawlerByUuid(uuid)
+                if mover and not mover.isPaused and (not State.isPlayerControllingDirectly(uuid) or State.Settings.FullAuto) then
+                    RT.Timers.stopPulseAction(mover)
+                    RT.Timers.startPulseAction(mover, 0)
                 end
-            end)
+            end
+            local eventUuid = Movement.moveToPosition(uuid, moveTo, false, resumeAI, resumeAI)
+            -- rejoining the fight and control changes restart the pulse right after unpausing, and the AI took over the move
+            local brawler = M.Roster.getBrawlerByUuid(uuid)
+            if brawler then
+                brawler.suppressPulseEventUuid = eventUuid
+            end
             State.Session.MovementQueue[uuid] = nil
         end
     end

@@ -46,6 +46,8 @@ local function addBrawler(entityUuid, replaceExistingBrawler)
                 numExtraAttacks = getNumExtraAttacks(entityUuid),
                 actionInterval = actionInterval,
                 auras = Spells.getAuras(entityUuid),
+                -- still walking somewhere the player sent them
+                suppressPulseEventUuid = existingBrawler and existingBrawler.suppressPulseEventUuid,
             }
             if existingBrawler and existingBrawler.actionResources then
                 brawler.actionResources = existingBrawler.actionResources
