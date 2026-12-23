@@ -110,6 +110,7 @@ local Session = {
     BoostChangedEventListener = {},
     RefresherCombatHelper = {},
     LastClickPosition = {},
+    QueuedMoves = {},
     ActiveCombatGroups = {},
     AwaitingTarget = {},
     RemainingMovement = {},

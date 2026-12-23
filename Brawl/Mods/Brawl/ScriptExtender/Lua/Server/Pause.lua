@@ -46,6 +46,7 @@ local function unlock(entity)
             local moveTo = State.Session.MovementQueue[uuid]
             debugDump(moveTo)
             local function resumeAI()
+                if State.Settings.TurnBasedSwarmMode then return end
                 debugPrint(M.Utils.getDisplayName(uuid), "queued movement over, starting pulse action")
                 local mover = M.Roster.getBrawlerByUuid(uuid)
                 if mover and not mover.isPaused and (not State.isPlayerControllingDirectly(uuid) or State.Settings.FullAuto) then
@@ -59,6 +60,7 @@ local function unlock(entity)
             if brawler then
                 brawler.suppressPulseEventUuid = eventUuid
             end
+            State.Session.QueuedMoves[uuid] = eventUuid
             State.Session.MovementQueue[uuid] = nil
         end
     end
@@ -142,7 +144,14 @@ local function allEnterFTB()
     end
     -- Put all party members into FTB; skip dead/downed.
     local pauseEntryExpiry = Ext.Utils.MonotonicTime() + 2000
-    for uuid, _ in pairs(State.Session.Players) do
+    for uuid, player in pairs(State.Session.Players) do
+        -- the walk they were on is gone now. Left in, a click during the pause queued the AI's old goal instead,
+        -- and with nothing clicked they stood around after unpausing
+        Movement.clearActiveMovements(uuid)
+        player.help = nil
+        if not player.isControllingDirectly or State.Settings.FullAuto then
+            State.Session.LastClickPosition[uuid] = nil
+        end
         if M.Osi.IsDead(uuid) == 0 and not M.Utils.isDowned(uuid) then
             if narrativeCombatLabel then
                 Osi.PROC_GLO_NarrativeCombat_LeaveCombat(narrativeCombatLabel, uuid)
