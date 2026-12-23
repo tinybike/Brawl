@@ -989,8 +989,31 @@ local function onEnteredCombat(uuid)
     end
 end
 
+local function dropTurn(uuid)
+    State.Session.SwarmTurnComplete[uuid] = true
+    Utils.clearOsirisQueue(uuid)
+    -- Osi.EndTurn didn't let go of it, the flags do
+    local entity = Ext.Entity.Get(uuid)
+    if entity and entity.TurnBased then
+        entity.TurnBased.RequestedEndTurn = true
+        entity.TurnBased.HadTurnInCombat = true
+        entity.TurnBased.TurnActionsCompleted = true
+        entity:Replicate("TurnBased")
+    end
+end
+
 local function onTurnStarted(uuid)
     debugPrint("ON TURN STARTED", uuid)
+    -- first of the enemies to go is played by the game itself, so benching a modded summon isn't enough there
+    if uuid and not State.Settings.CompanionAIEnabled and M.Osi.IsPartyMember(uuid, 1) == 0 and RT.isCompanion(uuid) then
+        -- the game resets the turn flags right after this event
+        Ext.Timer.WaitFor(300, function ()
+            if not State.Settings.CompanionAIEnabled and Utils.isActiveCombatTurn(uuid) then
+                dropTurn(uuid)
+            end
+        end)
+        return
+    end
     if uuid and M.Osi.IsPartyMember(uuid, 1) == 1 then
         debugPrint("[LATEJOIN] onTurnStarted player", uuid,
             "round=", TurnOrder.getCurrentCombatRound(),
@@ -1118,16 +1141,7 @@ local function swarmWatchdog()
     for _, uuid in ipairs(stuck) do
         debugPrint("watchdog: ending a turn nobody is playing", uuid)
         stuckSince[uuid] = nil
-        State.Session.SwarmTurnComplete[uuid] = true
-        Utils.clearOsirisQueue(uuid)
-        -- Osi.EndTurn didn't let go of it, the flags do
-        local entity = Ext.Entity.Get(uuid)
-        if entity and entity.TurnBased then
-            entity.TurnBased.RequestedEndTurn = true
-            entity.TurnBased.HadTurnInCombat = true
-            entity.TurnBased.TurnActionsCompleted = true
-            entity:Replicate("TurnBased")
-        end
+        dropTurn(uuid)
     end
 end
 Ext.Timer.WaitFor(2000, swarmWatchdog)
