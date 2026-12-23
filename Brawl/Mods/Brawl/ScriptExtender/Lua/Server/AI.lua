@@ -4,6 +4,7 @@ local debugDump = Utils.debugDump
 -- after a few of these, leave the target alone for a bit (melee stuck on something it can't reach)
 local MAX_TARGET_STRIKES = 3
 local AVOID_TARGET_MS = 20000
+local RETRY_PREP_MS = 18000
 local STRIKE_ERRORS = {
     InvalidTarget = true,
     ["still out of range"] = true,
@@ -272,13 +273,19 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
             end
         end
     end
-    -- barbarians rage first if they can, in real time too
-    if Pick.shouldRage(brawler.uuid, brawler.rage) then
-        return Actions.startRage(brawler.uuid, brawler.rage, onSubmitted, onCompleted, onFailed)
-    end
-    -- Aura check for Paladins: auras should always be on, if available
-    if Pick.shouldUseAuras(brawler.uuid, brawler.auras) then
-        return Actions.startAuras(brawler.uuid, brawler.auras, onSubmitted, onCompleted, onFailed)
+    -- barbarians rage first and paladins turn their auras on, in real time too. If the game refuses (heavy armor,
+    -- silence) fight without it for a while instead of trying the same thing every turn
+    if (brawler.skipPrepUntil or 0) < Ext.Utils.MonotonicTime() then
+        local function prepFailed(err)
+            brawler.skipPrepUntil = Ext.Utils.MonotonicTime() + RETRY_PREP_MS
+            onFailed(err)
+        end
+        if Pick.shouldRage(brawler.uuid, brawler.rage) then
+            return Actions.startRage(brawler.uuid, brawler.rage, onSubmitted, onCompleted, prepFailed)
+        end
+        if Pick.shouldUseAuras(brawler.uuid, brawler.auras) then
+            return Actions.startAuras(brawler.uuid, brawler.auras, onSubmitted, onCompleted, prepFailed)
+        end
     end
     -- Doesn't currently have an attack target, so let's find one
     if brawler.targetUuid == nil then

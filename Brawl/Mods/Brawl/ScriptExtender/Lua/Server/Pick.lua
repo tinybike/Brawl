@@ -610,7 +610,9 @@ local function decideOnTarget(weightedTargets)
 end
 
 local function shouldRage(uuid, rage)
-    return rage and checkConditions({caster = uuid, target = uuid}, M.Spells.getSpellByName(rage))
+    -- out of charges it kept trying to rage and never got to attacking
+    return rage and (State.Settings.HogwildMode or M.Resources.hasEnoughToCastSpell(uuid, rage))
+        and checkConditions({caster = uuid, target = uuid}, M.Spells.getSpellByName(rage))
 end
 
 local function shouldUseAuras(uuid, auras)
