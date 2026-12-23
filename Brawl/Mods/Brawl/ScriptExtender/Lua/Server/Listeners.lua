@@ -432,7 +432,7 @@ local function onDownedChanged(character, isDowned)
             end
         end
         if isDowned == 0 then
-            player.isBeingHelped = false
+            player.help, player.failedHelpers, player.skipHelpUntil = nil, nil, nil
         end
     end
     dispatch("onDownedChanged", uuid, isDowned)

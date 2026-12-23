@@ -6,6 +6,18 @@ local MAX_TARGET_STRIKES = 3
 local AVOID_TARGET_MS = 20000
 local RETRY_PREP_MS = 18000
 local RETRY_HELP_MS = 10000
+local SAME_HELPER_MS = 30000
+local HELP_MAX_MS = Constants.MOVEMENT_MAX_TIME + Constants.ACTION_MAX_TIME
+-- fails before the helper has gone anywhere, so there's still time to attack
+local CANT_REACH_ERRORS = {
+    ["path not found"] = true,
+    ["no valid points"] = true,
+    ["can't move"] = true,
+    ["target too far"] = true,
+    ["out of movement"] = true,
+    interpolation = true,
+    nodes = true,
+}
 local STRIKE_ERRORS = {
     InvalidTarget = true,
     ["still out of range"] = true,
@@ -236,12 +248,61 @@ end
 local function willHelp(brawler)
     local mode = State.Settings.HelpDowned
     if mode == "Never" then return false end
+    if State.Settings.TurnBasedSwarmMode and Resources.getActionPointsRemaining(brawler.uuid) == 0 then return false end
     if mode == "Not on Offense" then return State.Settings.CompanionTactics ~= "Offense" end
     if mode == "Healers only" then
         local a = brawler.archetype or State.getArchetype(brawler.uuid) or ""
         return a:find("healer", 1, true) ~= nil
     end
     return true
+end
+
+-- casts can vanish without an event, so a help only counts for as long as it could still be going
+local function isBeingHelped(player)
+    return player.help ~= nil and Ext.Utils.MonotonicTime() < player.help.expires
+end
+
+local function isWalkingToHelp(uuid)
+    for _, player in pairs(State.Session.Players) do
+        if isBeingHelped(player) and player.help.helper == uuid then
+            return Movement.getActiveMovement(uuid) ~= nil
+        end
+    end
+    return false
+end
+
+local function canTryHelp(uuid, playerUuid, player)
+    local now = Ext.Utils.MonotonicTime()
+    if isBeingHelped(player) or now < (player.skipHelpUntil or 0) or now < (player.failedHelpers and player.failedHelpers[uuid] or 0) then
+        return false
+    end
+    -- lying on a ledge or across a gap: keep fighting instead of dashing around below them
+    return M.Movement.findPathToTargetUuid(uuid, playerUuid) or Movement.selectTeleport(uuid) ~= nil
+end
+
+local function giveUpHelp(player, err)
+    local help = player.help
+    player.help = nil
+    -- far away in swarm takes a few turns, that's fine as long as they're getting closer
+    local distance = Osi.GetDistanceTo(help.helper, help.target)
+    if distance and distance < help.distance - 3 then
+        return
+    end
+    local now = Ext.Utils.MonotonicTime()
+    player.failedHelpers = player.failedHelpers or {}
+    player.failedHelpers[help.helper] = now + SAME_HELPER_MS
+    if not CANT_REACH_ERRORS[err] then
+        player.skipHelpUntil = now + RETRY_HELP_MS
+    end
+end
+
+-- for casts that timed out, those never call onFailed
+local function stopHelping(uuid)
+    for _, player in pairs(State.Session.Players) do
+        if player.help and player.help.helper == uuid then
+            giveUpHelp(player, "timed out")
+        end
+    end
 end
 
 local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
@@ -261,21 +322,36 @@ local function act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
     if not State.Settings.TurnBasedSwarmMode and M.Osi.IsInForceTurnBasedMode(brawler.uuid) == 0 and Actions.isCasting(brawler.uuid) then
         return onFailed("still casting")
     end
-    if M.Utils.isPlayerOrAlly(brawler.uuid) and not bonusActionOnly and willHelp(brawler)
-            and (brawler.skipHelpUntil or 0) < Ext.Utils.MonotonicTime() then
+    if M.Utils.isPlayerOrAlly(brawler.uuid) and not bonusActionOnly and willHelp(brawler) then
         local players = State.Session.Players
         for playerUuid, player in pairs(players) do
-            if not player.isBeingHelped and brawler.uuid ~= playerUuid and M.Utils.isDowned(playerUuid) and M.Osi.GetDistanceTo(playerUuid, brawler.uuid) < Constants.HELP_DOWNED_MAX_RANGE then
-                player.isBeingHelped = true
+            local distance = brawler.uuid ~= playerUuid and M.Utils.isDowned(playerUuid) and M.Osi.GetDistanceTo(playerUuid, brawler.uuid)
+            if distance and distance < Constants.HELP_DOWNED_MAX_RANGE and canTryHelp(brawler.uuid, playerUuid, player) then
+                local help = {helper = brawler.uuid, target = playerUuid, distance = distance, expires = Ext.Utils.MonotonicTime() + HELP_MAX_MS}
+                player.help = help
                 brawler.targetUuid = nil
                 debugPrint(brawler.displayName, "Helping target", playerUuid, M.Utils.getDisplayName(playerUuid))
                 -- never got there or got interrupted: let someone else try, nobody did before and they stayed down
                 local function helpFailed(err)
-                    player.isBeingHelped = false
-                    brawler.skipHelpUntil = Ext.Utils.MonotonicTime() + RETRY_HELP_MS
-                    onFailed(err)
+                    -- an old walk timing out, someone else could be helping by now
+                    if player.help ~= help then
+                        return onFailed(err)
+                    end
+                    giveUpHelp(player, err)
+                    if not CANT_REACH_ERRORS[err] then
+                        return onFailed(err)
+                    end
+                    if State.Settings.TurnBasedSwarmMode and Resources.getActionPointsRemaining(brawler.uuid) == 0 then
+                        return onFailed("no action left")
+                    end
+                    act(brawler, bonusActionOnly, onSubmitted, onCompleted, onFailed)
                 end
                 return Movement.moveIntoPositionForSpell(brawler.uuid, playerUuid, "Target_Help", bonusActionOnly, function ()
+                    -- dashing over took the action, help them next turn
+                    if State.Settings.TurnBasedSwarmMode and Resources.getActionPointsRemaining(brawler.uuid) == 0 then
+                        player.help = nil
+                        return onFailed("no action left")
+                    end
                     Actions.useSpellOnTarget(brawler.uuid, playerUuid, "Target_Help", true, onSubmitted, onCompleted, helpFailed)
                 end, helpFailed)
             end
@@ -332,6 +408,9 @@ return {
     actOnFriendlyTarget = actOnFriendlyTarget,
     findTarget = findTarget,
     act = act,
+    isBeingHelped = isBeingHelped,
+    isWalkingToHelp = isWalkingToHelp,
+    stopHelping = stopHelping,
     playedByGameAI = playedByGameAI,
     isGameAIStatus = function (statusId)
         for _, status in ipairs(GAME_AI_STATUSES) do

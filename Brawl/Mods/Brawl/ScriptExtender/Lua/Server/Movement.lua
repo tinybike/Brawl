@@ -831,6 +831,7 @@ return {
     calculateJumpDistance = calculateJumpDistance,
     moveIntoPositionForSpell = moveIntoPositionForSpell,
     getSpellReach = getSpellReach,
+    selectTeleport = selectTeleport,
     MAX_CHASE_DISTANCE = MAX_CHASE_DISTANCE,
     holdPosition = holdPosition,
     repositionRelativeToTarget = repositionRelativeToTarget,

@@ -404,6 +404,7 @@ local function startActionSequenceFailsafeTimer(brawler, request, run, swarmActo
         if Actions.getActionInProgress(uuid, request.RequestGuid) and currentCombatRound == M.TurnOrder.getCurrentCombatRound() then
             debugPrint(brawler.displayName, "action timed out", request.Spell.Prototype, isRetry)
             Actions.removeActionInProgress(uuid, request.RequestGuid)
+            AI.stopHelping(uuid)
             if not isRetry then
                 return terminateActionSequence(uuid, run, swarmActors, callback)
             end

@@ -78,6 +78,10 @@ local function pulseAction(brawler)
             end
             brawler.suppressPulseEventUuid = nil
         end
+        -- with a short action interval they'd pick an enemy and never get there
+        if AI.isWalkingToHelp(brawler.uuid) then
+            return
+        end
         if M.Osi.IsPlayer(brawler.uuid) == 0 and Movement.approachCommander(brawler.uuid) then
             return
         end
@@ -448,7 +452,7 @@ local function onCombatRoundStarted(combatGuid, round)
         if M.Utils.isDowned(uuid) then
             local count = (downedRounds[uuid] or 0) + (early and 0 or 1)
             downedRounds[uuid] = count
-            if early or count % (player.isBeingHelped and DEATH_SAVE_ROUNDS*2 or DEATH_SAVE_ROUNDS) ~= 0 then
+            if early or count % (AI.isBeingHelped(player) and DEATH_SAVE_ROUNDS*2 or DEATH_SAVE_ROUNDS) ~= 0 then
                 skipTurn[uuid] = true
             end
         else
