@@ -111,6 +111,14 @@ local function enableCompanionAI()
             end
         end
     end
+    -- summons that never joined the party aren't in Players
+    if not State.Settings.TurnBasedSwarmMode then
+        for uuid, brawler in pairs(M.Roster.getBrawlers()) do
+            if not players[uuid] and RT.isCompanion(uuid) then
+                RT.Timers.startPulseAction(brawler, 0)
+            end
+        end
+    end
     modStatusMessage("Companion AI Enabled")
 end
 

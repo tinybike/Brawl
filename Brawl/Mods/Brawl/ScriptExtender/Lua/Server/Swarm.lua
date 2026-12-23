@@ -610,7 +610,9 @@ singleCharacterTurn = function (run, brawler, brawlerIndex)
     -- eating attacks of opportunity. They just pass now. Handing them to the game's AI made every round crawl
     local bystander = not M.Utils.isToT() and not State.Session.Players[uuid] and not M.Utils.isCombatHelper(uuid)
         and not M.Utils.isPugnacious(uuid) and not M.Utils.isPlayerOrAlly(uuid)
-    if commanded or bystander or State.Session.Players[uuid] or M.State.isToTCombatHelper(uuid) or not M.Utils.canAct(uuid) then
+    -- other mods' summons act with the enemies, companion AI off should stop those too
+    local benched = not State.Settings.CompanionAIEnabled and RT.isCompanion(uuid)
+    if commanded or bystander or benched or State.Session.Players[uuid] or M.State.isToTCombatHelper(uuid) or not M.Utils.canAct(uuid) then
         debugPrint("don't take turn", uuid, brawler.displayName)
         State.Session.SwarmTurnComplete[uuid] = true
         -- For non-acting enemies (e.g., banished) we still need to signal the engine that their turn was "processed" so it advances per-turn status durations
