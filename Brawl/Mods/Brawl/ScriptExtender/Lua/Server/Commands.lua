@@ -105,8 +105,9 @@ local function enableCompanionAI()
     State.Settings.CompanionAIEnabled = true
     local players = State.Session.Players
     if players and State.areAnyPlayersBrawling() then
-        for playerUuid, player in pairs(players) do
-            if not State.isPlayerControllingDirectly(playerUuid) then
+        for playerUuid, _ in pairs(players) do
+            -- not whoever is somewhere else, the swarm would wait for them to end a turn they don't have
+            if M.Roster.getBrawlerByUuid(playerUuid) and not State.isPlayerControllingDirectly(playerUuid) then
                 Roster.addBrawler(playerUuid, true)
             end
         end
@@ -143,8 +144,10 @@ local function enableFullAuto()
     State.Settings.FullAuto = true
     local players = State.Session.Players
     if players and State.areAnyPlayersBrawling() then
-        for playerUuid, player in pairs(players) do
-            Roster.addBrawler(playerUuid, true)
+        for playerUuid, _ in pairs(players) do
+            if M.Roster.getBrawlerByUuid(playerUuid) then
+                Roster.addBrawler(playerUuid, true)
+            end
         end
     end
     modStatusMessage("Full Auto Enabled")
