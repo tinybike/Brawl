@@ -277,7 +277,15 @@ local function canTryHelp(uuid, playerUuid, player)
         return false
     end
     -- lying on a ledge or across a gap: keep fighting instead of dashing around below them
-    return M.Movement.findPathToTargetUuid(uuid, playerUuid) or Movement.selectTeleport(uuid) ~= nil
+    if M.Movement.findPathToTargetUuid(uuid, playerUuid) then
+        return true
+    end
+    -- pretty much everyone can jump, just not always that far
+    local teleport = Movement.selectTeleport(uuid)
+    if teleport == "Projectile_Jump" then
+        return M.Osi.GetDistanceTo(uuid, playerUuid) <= M.Movement.calculateJumpDistance(uuid)
+    end
+    return teleport ~= nil
 end
 
 local function giveUpHelp(player, err)
