@@ -268,7 +268,8 @@ end
 local function isRealGroup(group)
     for _, member in ipairs(group.Members) do
         local uuid = getMemberUuid(member)
-        if uuid and (M.Osi.IsCharacter(uuid) == 1 or M.Utils.isCombatHelper(uuid) or State.isToTCombatHelper(uuid)) then
+        if uuid and (M.Osi.IsCharacter(uuid) == 1 or M.Utils.isCombatHelper(uuid) or State.isToTCombatHelper(uuid)
+                or Utils.isHostileObject(uuid)) then
             return true
         end
     end
@@ -779,6 +780,9 @@ end
 -- only fights one of our helpers is in. anyNear = the slow watch, which also gives up on far away enemies
 local function isStuckCombat(combatGuid, anyNear)
     if not combatGuid or Utils.getNarrativeCombatLabel(combatGuid) then
+        return false
+    end
+    if Utils.hasHostileObject(combatGuid) then
         return false
     end
     local host = Osi.GetHostCharacter()

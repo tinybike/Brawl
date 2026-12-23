@@ -213,7 +213,7 @@ local function endBrawl(level, force)
         -- hadn't joined the brawler list yet went back to neutral. Only end ones with nobody hostile left.
         local host = M.Osi.GetHostCharacter()
         for combatGuid in pairs(combatGuids) do
-            local hostileLeft = false
+            local hostileLeft = Utils.hasHostileObject(combatGuid)
             for _, row in ipairs(Osi.DB_Is_InCombat:Get(nil, combatGuid) or {}) do
                 local other = string.sub(row[1], -36)
                 if Osi.IsCharacter(other) == 1 and Osi.IsDead(other) == 0 and Osi.IsEnemy(host, other) == 1 and not M.Utils.isCombatHelper(other) then
@@ -328,6 +328,12 @@ local function checkForEndOfBrawl(level)
     local numEnemiesRemaining = M.State.getNumEnemiesRemaining(level)
     debugPrint("Number of enemies remaining:", numEnemiesRemaining)
     if numEnemiesRemaining == 0 then
+        for playerUuid in pairs(State.Session.Players or {}) do
+            local combatGuid = Osi.CombatGetGuidFor(playerUuid)
+            if combatGuid and Utils.hasHostileObject(combatGuid) then
+                return
+            end
+        end
         endBrawl(level)
     end
 end

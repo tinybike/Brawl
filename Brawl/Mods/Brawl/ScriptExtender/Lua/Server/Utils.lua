@@ -284,6 +284,23 @@ local function isPlayerOrAlly(entityUuid)
     return M.Osi.IsPlayer(entityUuid) == 1 or M.Osi.IsAlly(M.Osi.GetHostCharacter(), entityUuid) == 1
 end
 
+-- the portals in the Gauntlet of Shar are items that fight, the game keeps the fight going until they're gone
+local function isHostileObject(uuid)
+    if Osi.IsItem(uuid) ~= 1 or Osi.IsDestroyed(uuid) == 1 or Osi.IsOnStage(uuid) ~= 1 then
+        return false
+    end
+    return Osi.CanFight(uuid) == 1 and (Osi.GetHitpoints(uuid) or 0) > 0 and Osi.IsEnemy(Osi.GetHostCharacter(), uuid) == 1
+end
+
+local function hasHostileObject(combatGuid)
+    for _, row in ipairs(Osi.DB_Is_InCombat:Get(nil, combatGuid) or {}) do
+        if isHostileObject(string.sub(row[1], -36)) then
+            return true
+        end
+    end
+    return false
+end
+
 local function isPugnacious(potentialEnemyUuid, uuid)
     if uuid == nil then
         uuid = M.Osi.GetHostCharacter()
@@ -1003,6 +1020,8 @@ return {
     isAliveAndCanFight = isAliveAndCanFight,
     isPlayerOrAlly = isPlayerOrAlly,
     isPugnacious = isPugnacious,
+    isHostileObject = isHostileObject,
+    hasHostileObject = hasHostileObject,
     peerToUserId = peerToUserId,
     userToPeerId = userToPeerId,
     getDifficulty = getDifficulty,
