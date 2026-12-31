@@ -955,6 +955,22 @@ local cameraGuardOn, cameraGuardTicks = true, 0
 -- the character the player picked, and when we last asked the game to put it back
 local chosenUuid, reselectedAt, reselectTries = nil, 0, 0
 
+-- in multiplayer every player's selected character has ClientControl, the server tells us which one is ours
+local function getOwnControlled()
+    local selected = Ext.Entity.GetAllEntitiesWithComponent("ClientControl")
+    local lastUuid = getDirectlyControlledCharacter()
+    local last = lastUuid and Ext.Entity.Get(lastUuid)
+    local userId = last and last.UserReservedFor and last.UserReservedFor.UserID
+    if not userId then
+        return #selected == 1 and selected[1] or nil
+    end
+    for _, entity in ipairs(selected) do
+        if entity.UserReservedFor and entity.UserReservedFor.UserID == userId then
+            return entity
+        end
+    end
+end
+
 local function keepCameraOnControlled()
     cameraGuardTicks = cameraGuardTicks + 1
     if cameraGuardTicks % 30 == 1 then
@@ -963,10 +979,7 @@ local function keepCameraOnControlled()
     if not cameraGuardOn then
         return
     end
-    local controlled
-    for _, e in pairs(Ext.Entity.GetAllEntitiesWithComponent("ClientControl")) do
-        controlled = e
-    end
+    local controlled = getOwnControlled()
     if not controlled or not controlled.Uuid then
         return
     end
